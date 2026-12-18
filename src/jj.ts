@@ -22,12 +22,23 @@ export interface FileDelta {
     after: string;
 }
 
-export const ranges = {
-    'Default': [],
-    'Ancestors of @ (30)': ['-r', '::@', '-n', '30'],
-    'All': ['-r', 'all()']
-};
-export type Range = keyof typeof ranges;
+function preset(id: string, detail: string, revset?: string, limit?: number) {
+    const args = revset ? ['-r', revset] : [];
+    if (limit) args.push('-n', String(limit));
+    const suffix = limit ? ` -n ${limit}` : '';
+    return {
+        id, detail, args,
+        label: revset ? `jj log -r '${revset}'${suffix}` : 'jj log',
+        header: revset ? revset + suffix : undefined
+    };
+}
+
+export const ranges = [
+    preset('default', 'Use the default revision range configured in jj.'),
+    preset('stack', 'Show mutable ancestors of @ and their immediate parents.', 'ancestors(::@ & mutable(), 2)'),
+    preset('recent', 'Show up to 30 revisions from @ and its ancestors.', '::@', 30),
+    preset('all', 'Show all visible revisions, including immutable history.', 'all()')
+];
 
 const changeTemplate = String.raw`json({
     "id" => commit_id, "change" => change_id,
@@ -75,8 +86,8 @@ export class Repository {
         return output.split('\n').filter(line => line.trim()).map(line => JSON.parse(line));
     }
 
-    changes(range: Range = 'Default'): Promise<Change[]> {
-        return this.log(changeTemplate, ...ranges[range]);
+    changes(range = ranges[0]): Promise<Change[]> {
+        return this.log(changeTemplate, ...range.args);
     }
 
     files(id: string): Promise<FileDelta[]> {

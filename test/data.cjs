@@ -1,7 +1,7 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const path = require('node:path');
-const { Repository, findRoot } = require('../out/jj');
+const { Repository, findRoot, ranges } = require('../out/jj');
 const { fixture, special } = require('./fixture.cjs');
 const { layout } = require('../out/graph');
 
@@ -42,12 +42,20 @@ test('real revisions, exact paths and read-only snapshots', async t => {
     assert.equal(await repo.text(base.id, special), 'const value = 1;\n');
     assert.equal(op(), original);
     jj('new', 'fixture-base', '-m', 'Other branch');
-    const all = await repo.changes('All');
+    const [, stack, recent, everything] = ranges;
+    assert.deepEqual(ranges.map(range => range.label), [
+        'jj log', "jj log -r 'ancestors(::@ & mutable(), 2)'", "jj log -r '::@' -n 30", "jj log -r 'all()'"
+    ]);
+    jj('config', 'set', '--repo', 'revset-aliases."immutable_heads()"', 'fixture-base');
+    const focused = await repo.changes(stack);
+    assert.deepEqual(focused.map(row => row.title), ['Other branch', 'Base']);
+    assert.ok(focused[1].immutable);
+    const all = await repo.changes(everything);
     assert.ok(all.some(row => row.title === 'Review'));
     assert.ok(all.some(row => row.immutable && !row.parents.length));
-    const ancestors = await repo.changes('Ancestors of @ (30)');
+    const ancestors = await repo.changes(recent);
     assert.ok(!ancestors.some(row => row.title === 'Review'));
     write(special, 'conflicting edit\n');
     jj('new', '@', review.change, '-m', 'Merge');
-    assert.ok((await repo.changes('All')).some(row => row.current && row.conflict));
+    assert.ok((await repo.changes(everything)).some(row => row.current && row.conflict));
 });

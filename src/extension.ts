@@ -1,7 +1,7 @@
 import * as vscode from 'vscode';
 import { watch } from 'node:fs';
 import * as path from 'node:path';
-import { Change, FileDelta, findRoot, Range, ranges, Repository } from './jj';
+import { Change, FileDelta, findRoot, ranges, Repository } from './jj';
 import { layout } from './graph';
 import { loadIcons } from './icons';
 
@@ -24,13 +24,16 @@ async function openDiff(change: Change, file: FileDelta) {
 
 class GraphView implements vscode.WebviewViewProvider {
     private view?: vscode.WebviewView;
-    private range: Range = 'Default';
+    private range: typeof ranges[number];
     private generation = 0;
     private message = 'Loading changes...';
     private files = new Map<string, Promise<FileDelta[]>>();
     rows: Change[] = [];
 
-    constructor(private resources: vscode.Uri, private repo?: Repository) {}
+    constructor(private resources: vscode.Uri, private state: vscode.Memento, private repo?: Repository) {
+        const saved = state.get<string>('revisionRange');
+        this.range = ranges.find(range => range.id === saved) ?? ranges[0];
+    }
 
     private icons?: Awaited<ReturnType<typeof loadIcons>>;
     private iconVersion = 0;
@@ -72,7 +75,7 @@ class GraphView implements vscode.WebviewViewProvider {
 
     private publish() {
         if (!this.view) return;
-        this.view.description = this.range === 'Default' ? undefined : this.range;
+        this.view.description = this.range.header;
         void this.view.webview.postMessage({ type: 'graph', rows: layout(this.rows), message: this.message });
     }
 
@@ -117,9 +120,16 @@ class GraphView implements vscode.WebviewViewProvider {
     }
 
     async selectRange() {
-        const selected = await vscode.window.showQuickPick(Object.keys(ranges), { placeHolder: `Revision range: ${this.range}` });
-        if (!selected) return;
-        this.range = selected as Range;
+        const choices = ranges.map(range => ({
+            range, label: range.label, detail: range.detail,
+            description: range === this.range ? '$(check) Current' : undefined
+        }));
+        const selected = await vscode.window.showQuickPick(choices, {
+            placeHolder: 'Select revision range', matchOnDetail: true
+        });
+        if (!selected || selected.range === this.range) return;
+        this.range = selected.range;
+        await this.state.update('revisionRange', this.range.id);
         await this.refresh();
     }
 }
@@ -129,7 +139,7 @@ export async function activate(context: vscode.ExtensionContext) {
     const folder = folders?.length === 1 ? folders[0].uri : undefined;
     const root = folder?.scheme === 'file' ? findRoot(folder.fsPath) : undefined;
     const repo = root ? new Repository(root) : undefined;
-    const graph = new GraphView(vscode.Uri.joinPath(context.extensionUri, 'resources'), repo);
+    const graph = new GraphView(vscode.Uri.joinPath(context.extensionUri, 'resources'), context.workspaceState, repo);
     context.subscriptions.push(
         vscode.window.registerWebviewViewProvider('simple-jj-view.changes', graph),
         vscode.commands.registerCommand('simple-jj-view.refresh', () => graph.refresh()),
