@@ -39,7 +39,8 @@ export const ranges = [
     preset('all', 'Show all visible revisions, including immutable history.', 'all()')
 ];
 
-const changeTemplate = String.raw`json({
+// A record separator distinguishes changes from graph-only lines and is escaped inside JSON.
+const changeTemplate = String.raw`"\x1e" ++ json({
     "id" => commit_id, "change" => change_id,
     "parents" => parents.map(|p| p.commit_id()),
     "bookmarks" => bookmarks.map(|b| stringify(b)),
@@ -88,17 +89,17 @@ export class Repository {
         }
     }
 
-    private async log<T>(template: string, args: string[], signal?: AbortSignal): Promise<T[]> {
-        const output = await this.run(['log', '--no-graph', ...args, '-T', template], signal);
+    async changes(range = ranges[0], signal?: AbortSignal): Promise<Change[]> {
+        // Only graph mode honors jj's workspace-specific revsets.log-graph-prioritize.
+        const output = await this.run([
+            '--config', 'ui.log-word-wrap=false', 'log', ...range.args, '-T', changeTemplate
+        ], signal);
+        return output.split('\x1e').slice(1).map(record => JSON.parse(record.split('\n', 1)[0]));
+    }
+
+    async files(id: string): Promise<FileDelta[]> {
+        const output = await this.run(['log', '--no-graph', '-r', id, '-T', fileTemplate]);
         return output.split('\n').filter(line => line.trim()).map(line => JSON.parse(line));
-    }
-
-    changes(range = ranges[0], signal?: AbortSignal): Promise<Change[]> {
-        return this.log(changeTemplate, range.args, signal);
-    }
-
-    files(id: string): Promise<FileDelta[]> {
-        return this.log(fileTemplate, ['-r', id]);
     }
 
     async text(id: string, file: string): Promise<string> {

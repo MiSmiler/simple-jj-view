@@ -48,6 +48,28 @@ test('separate heads, merge lanes and convergence at the shared ancestor', () =>
     assert.deepEqual(base.bottom, []);
 });
 
+test('graph prioritizes each workspace branch without moving @ above its children', async t => {
+    const { root, temp, jj, cleanup } = fixture();
+    t.after(cleanup);
+    const other = path.join(temp, 'ws2');
+    const tip = 'Long title with spaces '.repeat(6).trim();
+    jj('workspace', 'add', other, '-r', '@');
+    jj('-R', other, 'describe', '-m', 'Other');
+    jj('-R', other, 'new', '-m', tip);
+    jj('-R', other, 'rebase', '-s', '@-', '-o', 'fixture-base');
+    jj('-R', other, 'edit', '@-');
+    jj('config', 'set', '--repo', 'ui.log-word-wrap', 'true');
+    jj('config', 'set', '--repo', 'revsets.log', 'all()');
+    jj('config', 'set', '--repo', 'revsets.log-graph-prioritize', 'present(@)');
+
+    const primary = await new Repository(root).changes();
+    const secondary = await new Repository(other).changes();
+    assert.deepEqual(primary.slice(0, 4).map(row => row.title), ['Review', tip, 'Other', 'Base']);
+    assert.deepEqual(secondary.slice(0, 4).map(row => row.title), [tip, 'Other', 'Review', 'Base']);
+    assert.ok(primary[0].current);
+    assert.ok(secondary[1].current);
+});
+
 test('real revisions, exact paths and read-only snapshots', async t => {
     const { root, temp, jj, write, cleanup } = fixture();
     t.after(cleanup);
