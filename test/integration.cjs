@@ -113,6 +113,20 @@ exports.run = async () => {
     assert.equal(input.modified.query, review.id);
     assert.equal(input.original.query, review.parents[0]);
     console.log('PASS: automatic refresh after jj new and historical diff');
+    for (const [index, file] of files.entries()) {
+        const previous = vscode.window.tabGroups.activeTabGroup.activeTab;
+        await tree.receive({ type: 'openFile', id: history.id, index });
+        if (file.status === 'D') {
+            assert.equal(vscode.window.tabGroups.activeTabGroup.activeTab, previous);
+            continue;
+        }
+        const uri = vscode.Uri.joinPath(vscode.workspace.workspaceFolders[0].uri, file.after);
+        await until(() => {
+            const tab = vscode.window.tabGroups.activeTabGroup.activeTab?.input;
+            return tab instanceof vscode.TabInputText && tab.uri.toString() === uri.toString();
+        }, `Missing workspace editor for ${file.after}`);
+    }
+    console.log('PASS: historical file actions open workspace files and skip deletions');
     const write = (name, text) => require('node:fs').writeFileSync(require('node:path').join(cwd, name), text);
     write('added.txt', 'squashed\n');
     write('000-first.txt', 'inserted\n');

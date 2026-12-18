@@ -116,7 +116,19 @@ function showFiles(group) {
             select(item, fileKey);
             vscode.postMessage({ type: 'diff', id: row.id, index });
         };
-        container.append(item);
+        const entry = element('div', 'file-entry');
+        entry.append(item);
+        if (file.status !== 'D') {
+            const openFile = element('button', 'open-file');
+            openFile.title = 'Open File';
+            openFile.setAttribute('aria-label', `Open File: ${file.after}`);
+            openFile.onclick = () => {
+                select(item, fileKey);
+                vscode.postMessage({ type: 'openFile', id: row.id, index });
+            };
+            entry.append(openFile);
+        }
+        container.append(entry);
     });
 }
 

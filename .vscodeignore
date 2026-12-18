@@ -2,5 +2,6 @@
 !package.json
 !out/**/*.js
 !resources/jj.svg
+!resources/go-to-file.svg
 !resources/graph.js
 !resources/graph.css

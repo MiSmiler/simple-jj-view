@@ -120,13 +120,19 @@ class GraphView implements vscode.WebviewViewProvider {
                 }
             }
             void this.view?.webview.postMessage({ type: 'files', id: change.id, files: items });
-        } else if (message.type === 'diff' && typeof message.index === 'number') {
+        } else if (typeof message.index === 'number') {
             const file = files[message.index];
             if (!file) return;
             try {
-                await this.showDiff(change, file);
+                if (message.type === 'diff') {
+                    await this.showDiff(change, file);
+                } else if (message.type === 'openFile' && file.status !== 'D') {
+                    const uri = vscode.Uri.joinPath(vscode.Uri.file(this.repo.root), file.after);
+                    await vscode.commands.executeCommand('vscode.open', uri);
+                }
             } catch (error) {
-                void vscode.window.showErrorMessage(`Cannot open diff for ${file.after}: ${error}`);
+                const action = message.type === 'diff' ? 'open diff for' : 'open';
+                void vscode.window.showErrorMessage(`Cannot ${action} ${file.after}: ${error}`);
             }
         }
     }
