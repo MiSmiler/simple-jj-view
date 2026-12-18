@@ -3,6 +3,7 @@ import { watch } from 'node:fs';
 import * as path from 'node:path';
 import { Change, FileDelta, findRoot, Range, ranges, Repository } from './jj';
 import { layout } from './graph';
+import { loadIcons } from './icons';
 
 const scheme = 'simple-jj-view';
 
@@ -31,19 +32,40 @@ class GraphView implements vscode.WebviewViewProvider {
 
     constructor(private resources: vscode.Uri, private repo?: Repository) {}
 
-    resolveWebviewView(view: vscode.WebviewView) {
+    private icons?: Awaited<ReturnType<typeof loadIcons>>;
+    private iconVersion = 0;
+
+    async resolveWebviewView(view: vscode.WebviewView) {
         this.view = view;
         const web = view.webview;
         web.options = { enableScripts: true, localResourceRoots: [this.resources] };
         const uri = (name: string) => web.asWebviewUri(vscode.Uri.joinPath(this.resources, name));
         const listener = web.onDidReceiveMessage(message => this.receive(message));
+        const updateIcons = async () => {
+            const version = ++this.iconVersion;
+            const icons = await loadIcons(web, this.resources).catch(error => {
+                console.warn('Unable to load file icon theme:', error);
+                return undefined;
+            });
+            if (version !== this.iconVersion || this.view !== view) return;
+            this.icons = icons;
+            void web.postMessage({ type: 'icons' });
+        };
+        const configuration = vscode.workspace.onDidChangeConfiguration(event => {
+            if (event.affectsConfiguration('workbench.iconTheme')) void updateIcons();
+        });
+        const colors = vscode.window.onDidChangeActiveColorTheme(updateIcons);
         view.onDidDispose(() => {
             listener.dispose();
+            configuration.dispose();
+            colors.dispose();
             if (this.view === view) this.view = undefined;
         });
+        await updateIcons();
+        if (this.view !== view) return;
         web.html = `<!doctype html><html><head>
             <meta charset="utf-8">
-            <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src ${web.cspSource}; script-src ${web.cspSource};">
+            <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src ${web.cspSource}; script-src ${web.cspSource}; img-src ${web.cspSource}; font-src ${web.cspSource};">
             <link rel="stylesheet" href="${uri('graph.css')}">
             </head><body><main></main><script src="${uri('graph.js')}"></script></body></html>`;
     }
@@ -66,7 +88,8 @@ class GraphView implements vscode.WebviewViewProvider {
             }
             const files = await pending;
             if (message.type === 'files') {
-                void this.view?.webview.postMessage({ type: 'files', id: change.id, files });
+                const items = files.map(file => ({ ...file, icon: this.icons?.(file.after) }));
+                void this.view?.webview.postMessage({ type: 'files', id: change.id, files: items });
             } else if (message.type === 'diff' && typeof message.index === 'number' && files[message.index]) {
                 await openDiff(change, files[message.index]);
             }

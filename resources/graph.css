@@ -22,7 +22,12 @@ span { overflow: hidden; text-overflow: ellipsis; }
     background: color-mix(in srgb, currentColor 16%, transparent);
 }
 .short:has(+ .bookmark) { margin-right: 6px; }
+.file-icon {
+    width: 16px; height: 16px; flex: none; margin-left: 9px;
+    display: grid; place-content: center; overflow: visible; object-fit: contain; line-height: 16px;
+}
 .filename { padding-left: 9px; flex-shrink: 1; }
+.file-icon + .filename { padding-left: 5px; }
 .directory { flex-shrink: 4; }
 .status { margin-left: auto; padding-left: 6px; font-size: .92em; }
 .A, .C { color: var(--vscode-gitDecoration-addedResourceForeground, #73bf79); }

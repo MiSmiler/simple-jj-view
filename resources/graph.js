@@ -57,6 +57,32 @@ function select(button, key) {
     vscode.setState(state);
 }
 
+const fonts = new Map();
+
+function appendIcon(item, icon) {
+    if (icon?.image) {
+        const image = element('img', 'file-icon');
+        image.alt = '';
+        image.onerror = () => image.remove();
+        image.src = icon.image;
+        item.append(image);
+    } else if (icon?.font) {
+        if (!fonts.has(icon.font)) {
+            const face = new FontFace(`fileIcon${fonts.size}`, `url("${icon.font}")`);
+            document.fonts.add(face);
+            fonts.set(icon.font, face);
+        }
+        const face = fonts.get(icon.font);
+        const glyph = element('span', 'file-icon', icon.character);
+        glyph.setAttribute('aria-hidden', 'true');
+        glyph.style.fontFamily = face.family;
+        glyph.style.fontSize = icon.size || '16px';
+        glyph.style.color = icon.color || 'inherit';
+        face.load().catch(() => glyph.remove());
+        item.append(glyph);
+    }
+}
+
 function showFiles(group) {
     const { row, container, button, key } = group;
     const open = expanded.has(key) && !row.empty;
@@ -82,6 +108,7 @@ function showFiles(group) {
         if (state.selected === fileKey) item.classList.add('selected');
         item.title = renamed ? `${file.before} → ${file.after}` : file.after;
         draw(item, row, true);
+        appendIcon(item, file.icon);
         item.append(element('span', 'filename', name),
             element('span', 'muted directory', renamed ? `← ${file.before}` : directory),
             element('b', `status ${file.status}`, file.status));
@@ -122,7 +149,10 @@ function render(row) {
 }
 
 window.addEventListener('message', ({ data }) => {
-    if (data.type === 'graph') {
+    if (data.type === 'icons') {
+        cache.clear();
+        for (const group of groups.values()) showFiles(group);
+    } else if (data.type === 'graph') {
         const scroll = window.scrollY;
         groups.clear();
         main.replaceChildren();

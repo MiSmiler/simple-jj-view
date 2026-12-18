@@ -22,6 +22,14 @@ exports.run = async () => {
     const [review] = tree.rows;
     assert.equal(review.title, 'Review');
     await until(() => tree.files.has(review.id), 'Graph did not request the current change');
+    if (vscode.workspace.getConfiguration('workbench').get('iconTheme') === 'vs-seti') {
+        const source = tree.icons('src/cart.ts');
+        const test = tree.icons('test/cart.test.ts');
+        assert.match(source.font, /seti\.woff/);
+        assert.ok(source.character);
+        assert.notDeepEqual(test, source);
+        console.log('PASS: Seti file icons and compound extensions');
+    }
     const files = await tree.files.get(review.id);
     assert.equal(files.length, 4);
     const expected = {
