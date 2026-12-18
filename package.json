@@ -3,7 +3,7 @@
   "displayName": "Simple JJ View",
   "description": "A read-only Jujutsu change viewer for VS Code.",
   "publisher": "mismiler",
-  "version": "0.1.2",
+  "version": "0.2.0",
   "capabilities": {
     "untrustedWorkspaces": {
       "supported": false
@@ -42,31 +42,91 @@
         "command": "simple-jj-view.scope",
         "title": "Simple JJ View: Select Revision Range"
       },
-      { "command": "simple-jj-view.copyInfo", "title": "Copy Change Info" },
-      { "command": "simple-jj-view.copyId", "title": "Copy Change ID" },
-      { "command": "simple-jj-view.scope.default", "title": "jj log" },
-      { "command": "simple-jj-view.scope.stack", "title": "ancestors(::@ & mutable(), 2)" },
-      { "command": "simple-jj-view.scope.recent", "title": "::@ -n 30" },
-      { "command": "simple-jj-view.scope.all", "title": "all()" }
+      {
+        "command": "simple-jj-view.copyInfo",
+        "title": "Copy Change Info"
+      },
+      {
+        "command": "simple-jj-view.copyId",
+        "title": "Copy Change ID"
+      },
+      {
+        "command": "simple-jj-view.scope.default",
+        "title": "jj log"
+      },
+      {
+        "command": "simple-jj-view.scope.stack",
+        "title": "ancestors(::@ & mutable(), 2)"
+      },
+      {
+        "command": "simple-jj-view.scope.recent",
+        "title": "::@ -n 30"
+      },
+      {
+        "command": "simple-jj-view.scope.all",
+        "title": "all()"
+      }
     ],
     "menus": {
       "webview/context": [
-        { "command": "simple-jj-view.copyInfo", "when": "webviewId == simple-jj-view.changes && webviewSection == change", "group": "navigation@1" },
-        { "command": "simple-jj-view.copyId", "when": "webviewId == simple-jj-view.changes && webviewSection == change", "group": "navigation@2" }
+        {
+          "command": "simple-jj-view.copyInfo",
+          "when": "webviewId == simple-jj-view.changes && webviewSection == change",
+          "group": "navigation@1"
+        },
+        {
+          "command": "simple-jj-view.copyId",
+          "when": "webviewId == simple-jj-view.changes && webviewSection == change",
+          "group": "navigation@2"
+        }
       ],
       "commandPalette": [
-        { "command": "simple-jj-view.copyInfo", "when": "false" },
-        { "command": "simple-jj-view.copyId", "when": "false" },
-        { "command": "simple-jj-view.scope.default", "when": "false" },
-        { "command": "simple-jj-view.scope.stack", "when": "false" },
-        { "command": "simple-jj-view.scope.recent", "when": "false" },
-        { "command": "simple-jj-view.scope.all", "when": "false" }
+        {
+          "command": "simple-jj-view.copyInfo",
+          "when": "false"
+        },
+        {
+          "command": "simple-jj-view.copyId",
+          "when": "false"
+        },
+        {
+          "command": "simple-jj-view.scope.default",
+          "when": "false"
+        },
+        {
+          "command": "simple-jj-view.scope.stack",
+          "when": "false"
+        },
+        {
+          "command": "simple-jj-view.scope.recent",
+          "when": "false"
+        },
+        {
+          "command": "simple-jj-view.scope.all",
+          "when": "false"
+        }
       ],
       "view/title": [
-        { "command": "simple-jj-view.scope.default", "when": "view == simple-jj-view.changes && simple-jj-view.range == default", "group": "navigation@1" },
-        { "command": "simple-jj-view.scope.stack", "when": "view == simple-jj-view.changes && simple-jj-view.range == stack", "group": "navigation@1" },
-        { "command": "simple-jj-view.scope.recent", "when": "view == simple-jj-view.changes && simple-jj-view.range == recent", "group": "navigation@1" },
-        { "command": "simple-jj-view.scope.all", "when": "view == simple-jj-view.changes && simple-jj-view.range == all", "group": "navigation@1" },
+        {
+          "command": "simple-jj-view.scope.default",
+          "when": "view == simple-jj-view.changes && simple-jj-view.range == default",
+          "group": "navigation@1"
+        },
+        {
+          "command": "simple-jj-view.scope.stack",
+          "when": "view == simple-jj-view.changes && simple-jj-view.range == stack",
+          "group": "navigation@1"
+        },
+        {
+          "command": "simple-jj-view.scope.recent",
+          "when": "view == simple-jj-view.changes && simple-jj-view.range == recent",
+          "group": "navigation@1"
+        },
+        {
+          "command": "simple-jj-view.scope.all",
+          "when": "view == simple-jj-view.changes && simple-jj-view.range == all",
+          "group": "navigation@1"
+        },
         {
           "command": "simple-jj-view.refresh",
           "when": "view == simple-jj-view.changes",
