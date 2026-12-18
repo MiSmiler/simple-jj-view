@@ -3,6 +3,23 @@ const assert = require('node:assert/strict');
 const path = require('node:path');
 const { Repository, findRoot } = require('../out/jj');
 const { fixture, special } = require('./fixture.cjs');
+const { layout } = require('../out/graph');
+
+test('separate heads, merge lanes and convergence at the shared ancestor', () => {
+    const [head, merge, side, first, base] = layout([
+        { id: 'head', parents: ['base'] },
+        { id: 'merge', parents: ['first', 'side'] },
+        { id: 'side', parents: ['base'] },
+        { id: 'first', parents: ['base'] },
+        { id: 'base', parents: ['outside-range'] }
+    ]);
+    assert.deepEqual([head.column, merge.column, side.column, first.column, base.column], [0, 1, 2, 1, 0]);
+    assert.deepEqual(merge.bottom.map(edge => [edge.from, edge.to]), [[0, 0], [1, 1], [1, 2]]);
+    assert.notEqual(side.color, first.color);
+    assert.equal(first.color, merge.color);
+    assert.deepEqual(base.top.map(edge => [edge.from, edge.to]), [[0, 0], [1, 0], [2, 0]]);
+    assert.deepEqual(base.bottom, []);
+});
 
 test('real revisions, exact paths and read-only snapshots', async t => {
     const { root, temp, jj, write, cleanup } = fixture();

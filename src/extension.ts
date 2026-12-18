@@ -2,65 +2,15 @@ import * as vscode from 'vscode';
 import { watch } from 'node:fs';
 import * as path from 'node:path';
 import { Change, FileDelta, findRoot, Range, ranges, Repository } from './jj';
+import { layout } from './graph';
 
 const scheme = 'simple-jj-view';
-type FileNode = { change: Change; file: FileDelta };
-type Node = Change | FileNode;
-
-function changeItem(change: Change): vscode.TreeItem {
-    const title = change.title || (change.parents.length ? '(no description set)' : 'root()');
-    const item = new vscode.TreeItem(`${change.current ? '@ ' : ''}${title}`,
-        change.empty ? vscode.TreeItemCollapsibleState.None : vscode.TreeItemCollapsibleState.Collapsed);
-    item.id = change.divergent ? change.id : change.change;
-    item.description = [...change.bookmarks, change.change.slice(0, 8)].join('  ');
-    item.tooltip = `${title}\nChange: ${change.change}\nCommit: ${change.id}`;
-    if (change.conflict) item.iconPath = new vscode.ThemeIcon('warning', new vscode.ThemeColor('problemsWarningIcon.foreground'));
-    else if (change.current) item.iconPath = new vscode.ThemeIcon('target', new vscode.ThemeColor('focusBorder'));
-    else item.iconPath = new vscode.ThemeIcon(change.immutable ? 'lock' : 'git-commit');
-    return item;
-}
-
-function fileItem(node: FileNode): vscode.TreeItem {
-    const { file, change } = node;
-    const item = new vscode.TreeItem(path.posix.basename(file.after));
-    const directory = path.posix.dirname(file.after);
-    const renamed = file.before !== file.after;
-    const detail = renamed ? `${file.before} → ${file.after}` : directory === '.' ? '' : directory;
-    item.description = `${file.status}  ${detail}`.trimEnd();
-    item.tooltip = `${file.status}  ${renamed ? detail : file.after}`;
-    item.id = `${change.divergent ? change.id : change.change}:${file.after}`;
-    const icons = { A: 'added', M: 'modified', D: 'removed', R: 'renamed', C: 'added' };
-    const icon = icons[file.status];
-    const color = icon === 'removed' ? 'deleted' : icon;
-    item.iconPath = new vscode.ThemeIcon(`diff-${icon}`, new vscode.ThemeColor(`gitDecoration.${color}ResourceForeground`));
-    item.command = { command: 'simple-jj-view.diff', title: 'Open Diff', arguments: [node] };
-    return item;
-}
-
-class Changes implements vscode.TreeDataProvider<Node> {
-    readonly updated = new vscode.EventEmitter<void>();
-    readonly onDidChangeTreeData = this.updated.event;
-    rows: Change[] = [];
-
-    constructor(readonly repo: Repository | undefined) {}
-
-    getTreeItem(node: Node) {
-        return 'file' in node ? fileItem(node) : changeItem(node);
-    }
-
-    async getChildren(node?: Node): Promise<Node[]> {
-        if (!node) return this.rows;
-        if (!this.repo || 'file' in node || node.empty) return [];
-        const files = await this.repo.files(node.id);
-        return files.map(file => ({ change: node, file }));
-    }
-}
 
 function documentUri(id: string | undefined, file: string) {
     return vscode.Uri.from({ scheme, path: '/' + file, query: id ?? 'empty' });
 }
 
-async function openDiff({ change, file }: FileNode) {
+async function openDiff(change: Change, file: FileDelta) {
     if (change.parents.length > 1 && file.status !== 'A') {
         void vscode.window.showWarningMessage('Cannot compare against a merged parent tree.');
         return;
@@ -71,47 +21,96 @@ async function openDiff({ change, file }: FileNode) {
     await vscode.commands.executeCommand('vscode.diff', left, right, title, { preview: true });
 }
 
+class GraphView implements vscode.WebviewViewProvider {
+    private view?: vscode.WebviewView;
+    private range: Range = 'Default';
+    private generation = 0;
+    private message = 'Loading changes...';
+    private files = new Map<string, Promise<FileDelta[]>>();
+    rows: Change[] = [];
+
+    constructor(private resources: vscode.Uri, private repo?: Repository) {}
+
+    resolveWebviewView(view: vscode.WebviewView) {
+        this.view = view;
+        const web = view.webview;
+        web.options = { enableScripts: true, localResourceRoots: [this.resources] };
+        const uri = (name: string) => web.asWebviewUri(vscode.Uri.joinPath(this.resources, name));
+        const listener = web.onDidReceiveMessage(message => this.receive(message));
+        view.onDidDispose(() => {
+            listener.dispose();
+            if (this.view === view) this.view = undefined;
+        });
+        web.html = `<!doctype html><html><head>
+            <meta charset="utf-8">
+            <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src ${web.cspSource}; script-src ${web.cspSource};">
+            <link rel="stylesheet" href="${uri('graph.css')}">
+            </head><body><main></main><script src="${uri('graph.js')}"></script></body></html>`;
+    }
+
+    private publish() {
+        if (!this.view) return;
+        this.view.description = this.range === 'Default' ? undefined : this.range;
+        void this.view.webview.postMessage({ type: 'graph', rows: layout(this.rows), message: this.message });
+    }
+
+    async receive(message: { type: string; id: string; index?: number }) {
+        if (message.type === 'ready') return this.publish();
+        const change = this.rows.find(row => row.id === message.id);
+        if (!change || !this.repo || change.empty) return;
+        try {
+            let pending = this.files.get(change.id);
+            if (!pending) {
+                pending = this.repo.files(change.id);
+                this.files.set(change.id, pending);
+            }
+            const files = await pending;
+            if (message.type === 'files') {
+                void this.view?.webview.postMessage({ type: 'files', id: change.id, files });
+            } else if (message.type === 'diff' && typeof message.index === 'number' && files[message.index]) {
+                await openDiff(change, files[message.index]);
+            }
+        } catch (error) {
+            this.files.delete(change.id);
+            void this.view?.webview.postMessage({ type: 'error', id: change.id, message: String(error) });
+        }
+    }
+
+    async refresh() {
+        const request = ++this.generation;
+        try {
+            const rows = this.repo ? await this.repo.changes(this.range) : [];
+            if (request !== this.generation) return;
+            this.rows = rows;
+            this.message = this.repo ? 'No changes in this range.' : 'Open a single local jj workspace.';
+        } catch (error) {
+            if (request !== this.generation) return;
+            this.rows = [];
+            this.message = String(error);
+        }
+        const ids = new Set(this.rows.map(row => row.id));
+        for (const id of this.files.keys()) if (!ids.has(id)) this.files.delete(id);
+        this.publish();
+    }
+
+    async selectRange() {
+        const selected = await vscode.window.showQuickPick(Object.keys(ranges), { placeHolder: `Revision range: ${this.range}` });
+        if (!selected) return;
+        this.range = selected as Range;
+        await this.refresh();
+    }
+}
+
 export async function activate(context: vscode.ExtensionContext) {
     const folders = vscode.workspace.workspaceFolders;
     const folder = folders?.length === 1 ? folders[0].uri : undefined;
     const root = folder?.scheme === 'file' ? findRoot(folder.fsPath) : undefined;
     const repo = root ? new Repository(root) : undefined;
-    const tree = new Changes(repo);
-    const view = vscode.window.createTreeView('simple-jj-view.changes', { treeDataProvider: tree });
-    let range: Range = 'Default';
-    let generation = 0;
-
-    async function refresh() {
-        if (!repo) {
-            view.message = 'Open a single local jj workspace.';
-            return;
-        }
-        const request = ++generation;
-        try {
-            const rows = await repo.changes(range);
-            if (request !== generation) return;
-            tree.rows = rows;
-            view.message = rows.length ? undefined : 'No changes in this range.';
-        } catch (error) {
-            if (request !== generation) return;
-            tree.rows = [];
-            view.message = String(error);
-        }
-        tree.updated.fire();
-    }
-
-    async function selectRange() {
-        const selected = await vscode.window.showQuickPick(Object.keys(ranges), { placeHolder: `Revision range: ${range}` });
-        if (!selected) return;
-        range = selected as Range;
-        view.description = range === 'Default' ? undefined : range;
-        await refresh();
-    }
-
-    context.subscriptions.push(view, tree.updated,
-        vscode.commands.registerCommand('simple-jj-view.refresh', refresh),
-        vscode.commands.registerCommand('simple-jj-view.scope', selectRange),
-        vscode.commands.registerCommand('simple-jj-view.diff', openDiff),
+    const graph = new GraphView(vscode.Uri.joinPath(context.extensionUri, 'resources'), repo);
+    context.subscriptions.push(
+        vscode.window.registerWebviewViewProvider('simple-jj-view.changes', graph),
+        vscode.commands.registerCommand('simple-jj-view.refresh', () => graph.refresh()),
+        vscode.commands.registerCommand('simple-jj-view.scope', () => graph.selectRange()),
         vscode.workspace.registerTextDocumentContentProvider(scheme, {
             provideTextDocumentContent(uri) {
                 if (!repo || uri.query === 'empty') return '';
@@ -124,7 +123,7 @@ export async function activate(context: vscode.ExtensionContext) {
         let timer: NodeJS.Timeout | undefined;
         const schedule = () => {
             clearTimeout(timer);
-            timer = setTimeout(refresh, 250);
+            timer = setTimeout(() => graph.refresh(), 250);
         };
         const fallback = () => {
             context.subscriptions.push(vscode.window.onDidChangeWindowState(state => {
@@ -140,6 +139,6 @@ export async function activate(context: vscode.ExtensionContext) {
         }
         context.subscriptions.push(new vscode.Disposable(() => clearTimeout(timer)));
     }
-    await refresh();
-    return tree;
+    await graph.refresh();
+    return graph;
 }

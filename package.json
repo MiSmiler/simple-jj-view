@@ -17,7 +17,7 @@
     },
     "views": {
       "simple-jj-view": [
-        { "id": "simple-jj-view.changes", "name": "Changes" }
+        { "id": "simple-jj-view.changes", "name": "Graph", "type": "webview" }
       ]
     },
     "commands": [
