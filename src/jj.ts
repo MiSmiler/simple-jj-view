@@ -28,8 +28,7 @@ function preset(id: string, detail: string, revset?: string, limit?: number) {
     const suffix = limit ? ` -n ${limit}` : '';
     return {
         id, detail, args,
-        label: revset ? `jj log -r '${revset}'${suffix}` : 'jj log',
-        header: revset ? revset + suffix : undefined
+        label: revset ? `jj log -r '${revset}'${suffix}` : 'jj log'
     };
 }
 

@@ -75,7 +75,6 @@ class GraphView implements vscode.WebviewViewProvider {
 
     private publish() {
         if (!this.view) return;
-        this.view.description = this.range.header;
         void this.view.webview.postMessage({ type: 'graph', rows: layout(this.rows), message: this.message });
     }
 
@@ -119,18 +118,34 @@ class GraphView implements vscode.WebviewViewProvider {
         this.publish();
     }
 
-    async selectRange() {
+    syncRangeLabel() {
+        return vscode.commands.executeCommand('setContext', 'simple-jj-view.range', this.range.id);
+    }
+
+    selectRange() {
         const choices = ranges.map(range => ({
             range, label: range.label, detail: range.detail,
             description: range === this.range ? '$(check) Current' : undefined
         }));
-        const selected = await vscode.window.showQuickPick(choices, {
-            placeHolder: 'Select revision range', matchOnDetail: true
+        const picker = vscode.window.createQuickPick<typeof choices[number]>();
+        picker.placeholder = 'Select revision range';
+        picker.matchOnDetail = true;
+        picker.items = choices;
+        picker.activeItems = choices.filter(choice => choice.range === this.range);
+        picker.onDidAccept(async () => {
+            const selected = picker.activeItems[0];
+            if (!selected) return;
+            picker.hide();
+            if (selected.range === this.range) return;
+            this.range = selected.range;
+            await Promise.all([
+                this.syncRangeLabel(),
+                this.state.update('revisionRange', this.range.id),
+                this.refresh()
+            ]);
         });
-        if (!selected || selected.range === this.range) return;
-        this.range = selected.range;
-        await this.state.update('revisionRange', this.range.id);
-        await this.refresh();
+        picker.onDidHide(() => picker.dispose());
+        picker.show();
     }
 }
 
@@ -144,6 +159,7 @@ export async function activate(context: vscode.ExtensionContext) {
         vscode.window.registerWebviewViewProvider('simple-jj-view.changes', graph),
         vscode.commands.registerCommand('simple-jj-view.refresh', () => graph.refresh()),
         vscode.commands.registerCommand('simple-jj-view.scope', () => graph.selectRange()),
+        ...ranges.map(range => vscode.commands.registerCommand(`simple-jj-view.scope.${range.id}`, () => graph.selectRange())),
         vscode.workspace.registerTextDocumentContentProvider(scheme, {
             provideTextDocumentContent(uri) {
                 if (!repo || uri.query === 'empty') return '';
@@ -172,6 +188,6 @@ export async function activate(context: vscode.ExtensionContext) {
         }
         context.subscriptions.push(new vscode.Disposable(() => clearTimeout(timer)));
     }
-    await graph.refresh();
+    await Promise.all([graph.syncRangeLabel(), graph.refresh()]);
     return graph;
 }
