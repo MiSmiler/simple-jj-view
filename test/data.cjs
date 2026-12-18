@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const path = require('node:path');
 const { Repository, findRoot, ranges } = require('../out/jj');
 const { fixture, special } = require('./fixture.cjs');
-const { layout } = require('../out/graph');
+const { layout, changeInfo } = require('../out/graph');
 
 test('separate heads, merge lanes and convergence at the shared ancestor', () => {
     const [head, merge, side, first, base] = layout([
@@ -35,6 +35,8 @@ test('real revisions, exact paths and read-only snapshots', async t => {
     assert.equal(review.title, 'Review');
     assert.deepEqual(review.parents, [base.id]);
     assert.ok(base.bookmarks.includes('fixture-base'));
+    assert.equal(changeInfo(base), `Base\nChange ID: ${base.change}\nCommit ID: ${base.id}\nBookmarks: fixture-base`);
+    assert.match(changeInfo({ ...review, empty: true, title: '' }), /^@ \(empty\) \(no description set\)\n/);
     const files = await repo.files(review.id);
     assert.deepEqual(files.map(f => f.status).sort(), ['A', 'D', 'M', 'R']);
     assert.deepEqual(files.find(f => f.status === 'R'), { status: 'R', before: 'old.txt', after: 'new.txt' });

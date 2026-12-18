@@ -1,5 +1,16 @@
 import type { Change } from './jj';
 
+export function changeInfo(row: Change): string {
+    const title = row.parents.length ? row.title || '(no description set)' : 'root()';
+    const flags = [row.current && '@', row.empty && row.parents.length && '(empty)', row.conflict && '(conflict)'];
+    return [
+        [...flags, title].filter(Boolean).join(' '),
+        `Change ID: ${row.change}`,
+        `Commit ID: ${row.id}`,
+        ...(row.bookmarks.length ? [`Bookmarks: ${row.bookmarks.join(', ')}`] : [])
+    ].join('\n');
+}
+
 type Lane = { target: string; color: number };
 type Edge = { from: number; to: number; color: number };
 

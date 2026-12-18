@@ -2,7 +2,7 @@ import * as vscode from 'vscode';
 import { watch } from 'node:fs';
 import * as path from 'node:path';
 import { Change, FileDelta, findRoot, ranges, Repository } from './jj';
-import { layout } from './graph';
+import { changeInfo, layout } from './graph';
 import { loadIcons } from './icons';
 
 const scheme = 'simple-jj-view';
@@ -70,7 +70,7 @@ class GraphView implements vscode.WebviewViewProvider {
             <meta charset="utf-8">
             <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src ${web.cspSource}; script-src ${web.cspSource}; img-src ${web.cspSource}; font-src ${web.cspSource};">
             <link rel="stylesheet" href="${uri('graph.css')}">
-            </head><body><main></main><script src="${uri('graph.js')}"></script></body></html>`;
+            </head><body data-vscode-context='{"preventDefaultContextMenuItems":true}'><main></main><script src="${uri('graph.js')}"></script></body></html>`;
     }
 
     private publish() {
@@ -118,6 +118,12 @@ class GraphView implements vscode.WebviewViewProvider {
         this.publish();
     }
 
+    copyChange(target: { commitId: string } | undefined, format: (row: Change) => string) {
+        const row = this.rows.find(item => item.id === target?.commitId);
+        if (!row) return vscode.window.showWarningMessage('Change no longer visible. Reopen the context menu.');
+        return vscode.env.clipboard.writeText(format(row));
+    }
+
     syncRangeLabel() {
         return vscode.commands.executeCommand('setContext', 'simple-jj-view.range', this.range.id);
     }
@@ -157,6 +163,8 @@ export async function activate(context: vscode.ExtensionContext) {
     const graph = new GraphView(vscode.Uri.joinPath(context.extensionUri, 'resources'), context.workspaceState, repo);
     context.subscriptions.push(
         vscode.window.registerWebviewViewProvider('simple-jj-view.changes', graph),
+        vscode.commands.registerCommand('simple-jj-view.copyInfo', target => graph.copyChange(target, changeInfo)),
+        vscode.commands.registerCommand('simple-jj-view.copyId', target => graph.copyChange(target, row => row.change)),
         vscode.commands.registerCommand('simple-jj-view.refresh', () => graph.refresh()),
         vscode.commands.registerCommand('simple-jj-view.scope', () => graph.selectRange()),
         ...ranges.map(range => vscode.commands.registerCommand(`simple-jj-view.scope.${range.id}`, () => graph.selectRange())),

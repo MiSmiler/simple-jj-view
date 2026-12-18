@@ -123,6 +123,7 @@ function showFiles(group) {
 function render(row) {
     const key = row.divergent ? row.id : row.change;
     const button = element('button', 'row change');
+    button.dataset.vscodeContext = JSON.stringify({ webviewSection: 'change', commitId: row.id });
     const description = row.title || '(no description set)';
     const title = !row.parents.length ? 'root()' : row.empty ? `(empty) ${description}` : description;
     button.title = [title, ...row.bookmarks, `Change: ${row.change}`, `Commit: ${row.id}`,
