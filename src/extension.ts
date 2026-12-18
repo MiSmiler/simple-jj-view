@@ -131,8 +131,30 @@ class GraphView implements vscode.WebviewViewProvider {
         }
     }
 
+    private snapshotNeeded = false;
+    private snapshot?: Promise<string>;
+
+    workingCopyChanged() {
+        this.snapshotNeeded = true;
+        this.refresh.invalidate();
+    }
+
+    refreshNow() {
+        this.snapshotNeeded = true;
+        return this.refresh.run();
+    }
+
     private async load(signal: AbortSignal) {
         try {
+            // Superseded reads can be cancelled, but let an active jj snapshot finish.
+            if (this.snapshot) await this.snapshot;
+            if (signal.aborted) return;
+            if (this.repo && this.snapshotNeeded) {
+                this.snapshotNeeded = false;
+                this.snapshot = this.repo.snapshot().finally(() => { this.snapshot = undefined; });
+                await this.snapshot;
+                if (signal.aborted) return;
+            }
             const rows = this.repo ? await this.repo.changes(this.range, signal) : [];
             if (signal.aborted) return;
             this.rows = rows;
@@ -195,7 +217,7 @@ export async function activate(context: vscode.ExtensionContext) {
         vscode.commands.registerCommand('simple-jj-view.copyInfo', target => graph.copyChange(target, changeInfo)),
         vscode.commands.registerCommand('simple-jj-view.copyId', target => graph.copyChange(target, row => row.change)),
         graph.refresh,
-        vscode.commands.registerCommand('simple-jj-view.refresh', () => graph.refresh.run()),
+        vscode.commands.registerCommand('simple-jj-view.refresh', () => graph.refreshNow()),
         vscode.commands.registerCommand('simple-jj-view.scope', () => graph.selectRange()),
         ...ranges.map(range => vscode.commands.registerCommand(`simple-jj-view.scope.${range.id}`, () => graph.selectRange())),
         vscode.workspace.registerTextDocumentContentProvider(scheme, {
@@ -207,6 +229,15 @@ export async function activate(context: vscode.ExtensionContext) {
     );
 
     if (repo) {
+        const files = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(repo.root, '**/*'));
+        const changed = (uri: vscode.Uri) => {
+            const relative = path.relative(repo.root, uri.fsPath);
+            if (relative.split(path.sep).some(part => /^\.(git|jj)$/i.test(part))) return;
+            graph.workingCopyChanged();
+        };
+        context.subscriptions.push(files, files.onDidCreate(changed), files.onDidChange(changed), files.onDidDelete(changed));
+        graph.workingCopyChanged();
+
         const schedule = () => graph.refresh.invalidate();
         const fallback = () => {
             context.subscriptions.push(vscode.window.onDidChangeWindowState(state => {

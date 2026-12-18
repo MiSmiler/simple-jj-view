@@ -67,9 +67,17 @@ const execute = promisify(execFile);
 export class Repository {
     constructor(readonly root: string) {}
 
-    private async run(args: string[], signal?: AbortSignal): Promise<string> {
+    snapshot() {
+        return this.execute(['status', '--quiet']);
+    }
+
+    private run(args: string[], signal?: AbortSignal) {
+        return this.execute(['--ignore-working-copy', ...args], signal);
+    }
+
+    private async execute(args: string[], signal?: AbortSignal): Promise<string> {
         try {
-            const result = await execute('jj', ['--ignore-working-copy', '--no-pager', '--color', 'never', ...args], {
+            const result = await execute('jj', ['--no-pager', '--color', 'never', ...args], {
                 cwd: this.root, signal, windowsHide: true, timeout: 30000, maxBuffer: 32 * 1024 * 1024
             });
             return result.stdout;
