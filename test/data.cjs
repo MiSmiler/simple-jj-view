@@ -4,6 +4,33 @@ const path = require('node:path');
 const { Repository, findRoot, ranges } = require('../out/jj');
 const { fixture, special } = require('./fixture.cjs');
 const { layout, changeInfo } = require('../out/graph');
+const { Refresh } = require('../out/refresh');
+
+test('refresh coalesces hidden changes and cancels superseded requests', t => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const signals = [];
+    const refresh = new Refresh(async signal => signals.push(signal));
+    refresh.setVisible(true);
+    refresh.invalidate();
+    refresh.setVisible(false);
+    for (let i = 0; i < 10; i++) refresh.invalidate();
+    t.mock.timers.tick(1000);
+    assert.equal(signals.length, 1);
+    refresh.setVisible(true);
+    refresh.setVisible(false);
+    refresh.setVisible(true);
+    assert.equal(signals.length, 2);
+    assert.ok(signals[0].aborted);
+    refresh.invalidate();
+    refresh.invalidate();
+    t.mock.timers.tick(250);
+    assert.equal(signals.length, 3);
+    refresh.invalidate();
+    refresh.dispose();
+    t.mock.timers.tick(1000);
+    assert.equal(signals.length, 3);
+    assert.ok(signals[2].aborted);
+});
 
 test('separate heads, merge lanes and convergence at the shared ancestor', () => {
     const [head, merge, side, first, base] = layout([
@@ -42,7 +69,12 @@ test('real revisions, exact paths and read-only snapshots', async t => {
     assert.deepEqual(files.find(f => f.status === 'R'), { status: 'R', before: 'old.txt', after: 'new.txt' });
     assert.equal(await repo.text(review.id, special), 'const value = 2;\n');
     assert.equal(await repo.text(base.id, special), 'const value = 1;\n');
+    await assert.rejects(repo.text('@', special), /Invalid revision/);
     assert.equal(op(), original);
+    write('binary.dat', 'a\0b');
+    jj('status');
+    const [binary] = await repo.changes();
+    await assert.rejects(repo.text(binary.id, 'binary.dat'), /Binary files/);
     jj('new', 'fixture-base', '-m', 'Other branch');
     const [, stack, recent, everything] = ranges;
     assert.deepEqual(ranges.map(range => range.label), [

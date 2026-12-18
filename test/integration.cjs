@@ -12,13 +12,67 @@ async function until(predicate, message) {
     assert.fail(message);
 }
 
+async function checkFailures(GraphView, review) {
+    const messages = [];
+    const opened = [];
+    let calls = 0;
+    let rejectSlow;
+    const repo = {
+        changes: () => new Promise((_, reject) => { rejectSlow = reject; }),
+        async files() {
+            if (++calls === 1) throw Error('List unavailable');
+            return [{ after: 'broken.txt' }, { after: 'ok.txt' }];
+        }
+    };
+    const resources = vscode.Uri.file('/resources');
+    const graph = new GraphView(resources, { get: () => undefined }, repo, async (_, file) => {
+        if (file.after === 'broken.txt') throw Error('Simulated rejection');
+        opened.push(file.after);
+    });
+    graph.view = { webview: { postMessage: message => messages.push(message) } };
+    const failed = graph.refresh.run();
+    rejectSlow(Error('Initial failure'));
+    await failed;
+    assert.match(messages.pop().message, /Initial failure/);
+    const slow = graph.refresh.run();
+    repo.changes = async () => [review];
+    await graph.refresh.run();
+    rejectSlow(Error('Cancelled'));
+    await slow;
+    assert.deepEqual(graph.rows, [review]);
+    const id = review.id;
+    await graph.receive({ type: 'files', id });
+    assert.ok(!graph.files.has(id));
+    graph.view.webview.options = { enableScripts: true, localResourceRoots: [resources, vscode.Uri.file('/theme')] };
+    graph.icons = file => {
+        if (file === 'ok.txt') throw Error('Invalid theme entry');
+        return { image: 'first.svg' };
+    };
+    await graph.receive({ type: 'files', id });
+    assert.equal(graph.icons, undefined);
+    assert.deepEqual(graph.view.webview.options, { enableScripts: true, localResourceRoots: [resources] });
+    assert.deepEqual(messages.at(-1).files, [{ after: 'broken.txt' }, { after: 'ok.txt' }]);
+    console.log('PASS: invalid theme drops partial icons and revokes theme access');
+    await graph.receive({ type: 'diff', id, index: 0 });
+    await graph.receive({ type: 'diff', id, index: 1 });
+    assert.deepEqual(messages.map(message => message.type), ['graph', 'error', 'files']);
+    assert.deepEqual(opened, ['ok.txt']);
+    assert.equal(calls, 2);
+    graph.refresh.dispose();
+    console.log('PASS: stale refresh, file list retry and diff failure isolation');
+}
+
 exports.run = async () => {
     const run = vscode.commands.executeCommand;
     await run('simple-jj-view.changes.focus');
-    await run('simple-jj-view.refresh');
+    const { withinRoot } = require('../out/icons');
+    assert.ok(withinRoot('/icons', '/icons/..foo'));
+    assert.ok(!withinRoot('/icons', '/other'));
+    if (process.platform === 'win32') assert.ok(!withinRoot('C:/icons', 'D:/other'));
     const extension = vscode.extensions.getExtension('mismiler.simple-jj-view');
-    assert.ok(extension.isActive);
+    await until(() => extension.isActive, 'Graph did not activate the extension');
     const tree = extension.exports;
+    await until(() => tree.rows.length, 'Initial refresh did not run');
     const [review] = tree.rows;
     assert.equal(review.title, 'Review');
     await until(() => tree.files.has(review.id), 'Graph did not request the current change');
@@ -59,12 +113,35 @@ exports.run = async () => {
     assert.equal(input.modified.query, review.id);
     assert.equal(input.original.query, review.parents[0]);
     console.log('PASS: automatic refresh after jj new and historical diff');
-    require('node:fs').writeFileSync(require('node:path').join(cwd, 'added.txt'), 'squashed\n');
+    const write = (name, text) => require('node:fs').writeFileSync(require('node:path').join(cwd, name), text);
+    write('added.txt', 'squashed\n');
+    write('000-first.txt', 'inserted\n');
     execFileSync('jj', ['squash', '-u'], { cwd, stdio: 'pipe' });
     const rewritten = () => tree.rows.find(row => row.change === review.change && row.id !== review.id);
     await until(rewritten, 'No automatic refresh after jj squash');
-    await tree.receive({ type: 'diff', id: rewritten().id, index: files.findIndex(file => file.status === 'A') });
+    const id = rewritten().id;
+    await until(() => tree.files.has(id), 'Graph did not reload the expanded change after jj squash');
+    const target = file => file.after === 'added.txt';
+    const index = (await tree.files.get(id)).findIndex(target);
+    assert.ok(index > files.findIndex(target));
+    await tree.receive({ type: 'diff', id, index });
     const updated = vscode.window.tabGroups.activeTabGroup.activeTab.input;
+    assert.equal(updated.original.path, '/added.txt');
+    assert.equal(updated.modified.path, '/added.txt');
+    assert.equal(updated.original.query, 'empty');
+    assert.equal(updated.modified.query, id);
+    assert.equal((await vscode.workspace.openTextDocument(updated.original)).getText(), '');
     assert.equal((await vscode.workspace.openTextDocument(updated.modified)).getText(), 'squashed\n');
     console.log('PASS: automatic refresh and new document after jj squash');
+    await run('workbench.view.explorer');
+    await until(() => !tree.view?.visible, 'Graph stayed visible');
+    execFileSync('jj', ['new', '-m', 'Hidden change'], { cwd, stdio: 'pipe' });
+    await until(() => tree.refresh.dirty, 'Hidden change not detected');
+    assert.notEqual(tree.rows[0]?.title, 'Hidden change');
+    await run('simple-jj-view.changes.focus');
+    await until(() => tree.rows[0]?.title === 'Hidden change', 'Graph did not catch up on reopen');
+    console.log('PASS: hidden change loaded on return from Explorer');
+    await run('simple-jj-view.refresh');
+    assert.ok(rewritten());
+    await checkFailures(tree.constructor, review);
 };

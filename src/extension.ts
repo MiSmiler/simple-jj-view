@@ -3,6 +3,7 @@ import { watch } from 'node:fs';
 import * as path from 'node:path';
 import { Change, FileDelta, findRoot, ranges, Repository } from './jj';
 import { changeInfo, layout } from './graph';
+import { Refresh } from './refresh';
 import { loadIcons } from './icons';
 
 const scheme = 'simple-jj-view';
@@ -25,33 +26,38 @@ async function openDiff(change: Change, file: FileDelta) {
 class GraphView implements vscode.WebviewViewProvider {
     private view?: vscode.WebviewView;
     private range: typeof ranges[number];
-    private generation = 0;
+    readonly refresh = new Refresh(signal => this.load(signal));
     private message = 'Loading changes...';
     private files = new Map<string, Promise<FileDelta[]>>();
     rows: Change[] = [];
 
-    constructor(private resources: vscode.Uri, private state: vscode.Memento, private repo?: Repository) {
+    constructor(private resources: vscode.Uri, private state: vscode.Memento, private repo?: Repository,
+        private showDiff = openDiff) {
         const saved = state.get<string>('revisionRange');
         this.range = ranges.find(range => range.id === saved) ?? ranges[0];
     }
 
-    private icons?: Awaited<ReturnType<typeof loadIcons>>;
+    private icons?: NonNullable<Awaited<ReturnType<typeof loadIcons>>>['lookup'];
     private iconVersion = 0;
 
     async resolveWebviewView(view: vscode.WebviewView) {
         this.view = view;
+        const visibility = view.onDidChangeVisibility(() => this.refresh.setVisible(view.visible));
+        void this.refresh.setVisible(view.visible);
         const web = view.webview;
         web.options = { enableScripts: true, localResourceRoots: [this.resources] };
         const uri = (name: string) => web.asWebviewUri(vscode.Uri.joinPath(this.resources, name));
         const listener = web.onDidReceiveMessage(message => this.receive(message));
         const updateIcons = async () => {
             const version = ++this.iconVersion;
-            const icons = await loadIcons(web, this.resources).catch(error => {
+            const icons = await loadIcons(web).catch(error => {
                 console.warn('Unable to load file icon theme:', error);
                 return undefined;
             });
             if (version !== this.iconVersion || this.view !== view) return;
-            this.icons = icons;
+            const localResourceRoots = icons ? [this.resources, icons.root] : [this.resources];
+            web.options = { enableScripts: true, localResourceRoots };
+            this.icons = icons?.lookup;
             void web.postMessage({ type: 'icons' });
         };
         const configuration = vscode.workspace.onDidChangeConfiguration(event => {
@@ -62,7 +68,11 @@ class GraphView implements vscode.WebviewViewProvider {
             listener.dispose();
             configuration.dispose();
             colors.dispose();
-            if (this.view === view) this.view = undefined;
+            visibility.dispose();
+            if (this.view === view) {
+                this.refresh.setVisible(false);
+                this.view = undefined;
+            }
         });
         await updateIcons();
         if (this.view !== view) return;
@@ -82,34 +92,53 @@ class GraphView implements vscode.WebviewViewProvider {
         if (message.type === 'ready') return this.publish();
         const change = this.rows.find(row => row.id === message.id);
         if (!change || !this.repo || change.empty) return;
+        let pending = this.files.get(change.id);
+        if (!pending) {
+            pending = this.repo.files(change.id);
+            this.files.set(change.id, pending);
+        }
+        let files: FileDelta[];
         try {
-            let pending = this.files.get(change.id);
-            if (!pending) {
-                pending = this.repo.files(change.id);
-                this.files.set(change.id, pending);
-            }
-            const files = await pending;
-            if (message.type === 'files') {
-                const items = files.map(file => ({ ...file, icon: this.icons?.(file.after) }));
-                void this.view?.webview.postMessage({ type: 'files', id: change.id, files: items });
-            } else if (message.type === 'diff' && typeof message.index === 'number' && files[message.index]) {
-                await openDiff(change, files[message.index]);
-            }
+            files = await pending;
         } catch (error) {
+            if (this.files.get(change.id) !== pending) return;
             this.files.delete(change.id);
             void this.view?.webview.postMessage({ type: 'error', id: change.id, message: String(error) });
+            return;
+        }
+        if (this.files.get(change.id) !== pending) return;
+        if (message.type === 'files') {
+            const lookup = this.icons;
+            let items = files;
+            try {
+                if (lookup) items = files.map(file => ({ ...file, icon: lookup(file.after) }));
+            } catch (error) {
+                console.warn('Disabling invalid file icon theme:', error);
+                this.icons = undefined;
+                if (this.view) {
+                    this.view.webview.options = { enableScripts: true, localResourceRoots: [this.resources] };
+                }
+            }
+            void this.view?.webview.postMessage({ type: 'files', id: change.id, files: items });
+        } else if (message.type === 'diff' && typeof message.index === 'number') {
+            const file = files[message.index];
+            if (!file) return;
+            try {
+                await this.showDiff(change, file);
+            } catch (error) {
+                void vscode.window.showErrorMessage(`Cannot open diff for ${file.after}: ${error}`);
+            }
         }
     }
 
-    async refresh() {
-        const request = ++this.generation;
+    private async load(signal: AbortSignal) {
         try {
-            const rows = this.repo ? await this.repo.changes(this.range) : [];
-            if (request !== this.generation) return;
+            const rows = this.repo ? await this.repo.changes(this.range, signal) : [];
+            if (signal.aborted) return;
             this.rows = rows;
             this.message = this.repo ? 'No changes in this range.' : 'Open a single local jj workspace.';
         } catch (error) {
-            if (request !== this.generation) return;
+            if (signal.aborted) return;
             this.rows = [];
             this.message = String(error);
         }
@@ -147,7 +176,7 @@ class GraphView implements vscode.WebviewViewProvider {
             await Promise.all([
                 this.syncRangeLabel(),
                 this.state.update('revisionRange', this.range.id),
-                this.refresh()
+                this.refresh.run()
             ]);
         });
         picker.onDidHide(() => picker.dispose());
@@ -165,7 +194,8 @@ export async function activate(context: vscode.ExtensionContext) {
         vscode.window.registerWebviewViewProvider('simple-jj-view.changes', graph),
         vscode.commands.registerCommand('simple-jj-view.copyInfo', target => graph.copyChange(target, changeInfo)),
         vscode.commands.registerCommand('simple-jj-view.copyId', target => graph.copyChange(target, row => row.change)),
-        vscode.commands.registerCommand('simple-jj-view.refresh', () => graph.refresh()),
+        graph.refresh,
+        vscode.commands.registerCommand('simple-jj-view.refresh', () => graph.refresh.run()),
         vscode.commands.registerCommand('simple-jj-view.scope', () => graph.selectRange()),
         ...ranges.map(range => vscode.commands.registerCommand(`simple-jj-view.scope.${range.id}`, () => graph.selectRange())),
         vscode.workspace.registerTextDocumentContentProvider(scheme, {
@@ -177,11 +207,7 @@ export async function activate(context: vscode.ExtensionContext) {
     );
 
     if (repo) {
-        let timer: NodeJS.Timeout | undefined;
-        const schedule = () => {
-            clearTimeout(timer);
-            timer = setTimeout(() => graph.refresh(), 250);
-        };
+        const schedule = () => graph.refresh.invalidate();
         const fallback = () => {
             context.subscriptions.push(vscode.window.onDidChangeWindowState(state => {
                 if (state.focused) schedule();
@@ -189,13 +215,22 @@ export async function activate(context: vscode.ExtensionContext) {
         };
         try {
             const watcher = watch(path.join(repo.root, '.jj', 'repo', 'op_heads', 'heads'), schedule);
-            watcher.once('error', fallback);
-            context.subscriptions.push(new vscode.Disposable(() => watcher.close()));
+            let closed = false;
+            const close = () => {
+                if (closed) return;
+                closed = true;
+                watcher.close();
+            };
+            watcher.on('error', () => {
+                if (closed) return;
+                close();
+                fallback();
+            });
+            context.subscriptions.push(new vscode.Disposable(close));
         } catch {
             fallback();
         }
-        context.subscriptions.push(new vscode.Disposable(() => clearTimeout(timer)));
     }
-    await Promise.all([graph.syncRangeLabel(), graph.refresh()]);
+    await graph.syncRangeLabel();
     return graph;
 }

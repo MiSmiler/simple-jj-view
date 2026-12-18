@@ -67,10 +67,10 @@ const execute = promisify(execFile);
 export class Repository {
     constructor(readonly root: string) {}
 
-    private async run(...args: string[]): Promise<string> {
+    private async run(args: string[], signal?: AbortSignal): Promise<string> {
         try {
             const result = await execute('jj', ['--ignore-working-copy', '--no-pager', '--color', 'never', ...args], {
-                cwd: this.root, windowsHide: true, timeout: 30000, maxBuffer: 32 * 1024 * 1024
+                cwd: this.root, signal, windowsHide: true, timeout: 30000, maxBuffer: 32 * 1024 * 1024
             });
             return result.stdout;
         } catch (error) {
@@ -80,22 +80,22 @@ export class Repository {
         }
     }
 
-    private async log<T>(template: string, ...args: string[]): Promise<T[]> {
-        const output = await this.run('log', '--no-graph', ...args, '-T', template);
+    private async log<T>(template: string, args: string[], signal?: AbortSignal): Promise<T[]> {
+        const output = await this.run(['log', '--no-graph', ...args, '-T', template], signal);
         return output.split('\n').filter(line => line.trim()).map(line => JSON.parse(line));
     }
 
-    changes(range = ranges[0]): Promise<Change[]> {
-        return this.log(changeTemplate, ...range.args);
+    changes(range = ranges[0], signal?: AbortSignal): Promise<Change[]> {
+        return this.log(changeTemplate, range.args, signal);
     }
 
     files(id: string): Promise<FileDelta[]> {
-        return this.log(fileTemplate, '-r', id);
+        return this.log(fileTemplate, ['-r', id]);
     }
 
     async text(id: string, file: string): Promise<string> {
         if (!/^[a-f0-9]{40,64}$/.test(id)) throw new Error('Invalid revision.');
-        const text = await this.run('file', 'show', '-r', id, '--', `root-file:${JSON.stringify(file)}`);
+        const text = await this.run(['file', 'show', '-r', id, '--', `root-file:${JSON.stringify(file)}`]);
         if (text.includes('\0')) throw new Error('Binary files are not supported.');
         return text;
     }
