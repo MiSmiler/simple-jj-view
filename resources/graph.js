@@ -123,7 +123,8 @@ function showFiles(group) {
 function render(row) {
     const key = row.divergent ? row.id : row.change;
     const button = element('button', 'row change');
-    const title = row.title || (row.parents.length ? '(no description set)' : 'root()');
+    const description = row.title || '(no description set)';
+    const title = !row.parents.length ? 'root()' : row.empty ? `(empty) ${description}` : description;
     button.title = [title, ...row.bookmarks, `Change: ${row.change}`, `Commit: ${row.id}`,
         row.conflict ? 'Conflict' : row.immutable ? 'Immutable' : 'Mutable'].join('\n');
     if (state.selected === key) button.classList.add('selected');
