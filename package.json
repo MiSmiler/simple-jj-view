@@ -3,7 +3,7 @@
   "displayName": "Simple JJ View",
   "description": "A read-only Jujutsu change viewer for VS Code.",
   "publisher": "mismiler",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "capabilities": {
     "untrustedWorkspaces": {
       "supported": false
