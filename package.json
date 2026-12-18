@@ -3,25 +3,44 @@
   "displayName": "Simple JJ View",
   "description": "A read-only Jujutsu change viewer for VS Code.",
   "publisher": "mismiler",
-  "version": "0.0.1",
-  "engines": { "vscode": "^1.90.0" },
+  "version": "0.1.0",
+  "capabilities": { "untrustedWorkspaces": { "supported": false } },
+  "engines": {
+    "vscode": "^1.90.0"
+  },
   "main": "./out/extension.js",
   "contributes": {
+    "viewsContainers": {
+      "activitybar": [
+        { "id": "simple-jj-view", "title": "Simple JJ View", "icon": "resources/jj.svg" }
+      ]
+    },
+    "views": {
+      "simple-jj-view": [
+        { "id": "simple-jj-view.changes", "name": "Changes" }
+      ]
+    },
     "commands": [
-      {
-        "command": "simple-jj-view.helloWorld",
-        "title": "Simple JJ View: Hello World"
-      }
-    ]
+      { "command": "simple-jj-view.refresh", "title": "Simple JJ View: Refresh", "icon": "$(refresh)" },
+      { "command": "simple-jj-view.scope", "title": "Simple JJ View: Select Revision Range", "icon": "$(filter)" }
+    ],
+    "menus": {
+      "view/title": [
+        { "command": "simple-jj-view.scope", "when": "view == simple-jj-view.changes", "group": "navigation@1" },
+        { "command": "simple-jj-view.refresh", "when": "view == simple-jj-view.changes", "group": "navigation@2" }
+      ]
+    }
   },
   "scripts": {
     "compile": "tsc -p .",
+    "test": "npm run compile && node --test test/data.cjs && node test/run.cjs",
     "vscode:prepublish": "npm run compile",
     "package": "vsce package --no-dependencies --allow-missing-repository --skip-license"
   },
   "devDependencies": {
     "@types/node": "^20.0.0",
     "@types/vscode": "1.90.0",
+    "@vscode/test-electron": "^4.0.0",
     "@vscode/vsce": "^3.6.0",
     "typescript": "~5.9.3"
   }

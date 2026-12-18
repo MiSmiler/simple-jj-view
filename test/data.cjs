@@ -1,0 +1,36 @@
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const path = require('node:path');
+const { Repository, findRoot } = require('../out/jj');
+const { fixture, special } = require('./fixture.cjs');
+
+test('real revisions, exact paths and read-only snapshots', async t => {
+    const { root, temp, jj, write, cleanup } = fixture();
+    t.after(cleanup);
+    assert.equal(findRoot(temp), undefined);
+    assert.equal(findRoot(path.join(root, 'src')), root);
+    const repo = new Repository(root);
+    const op = () => jj('--ignore-working-copy', 'op', 'log', '-n', '1', '--no-graph', '-T', 'id');
+    const original = op();
+    write(special, 'not snapshotted');
+    const [review, base] = await repo.changes();
+    assert.equal(review.current, true);
+    assert.equal(review.title, 'Review');
+    assert.deepEqual(review.parents, [base.id]);
+    assert.ok(base.bookmarks.includes('fixture-base'));
+    const files = await repo.files(review.id);
+    assert.deepEqual(files.map(f => f.status).sort(), ['A', 'D', 'M', 'R']);
+    assert.deepEqual(files.find(f => f.status === 'R'), { status: 'R', before: 'old.txt', after: 'new.txt' });
+    assert.equal(await repo.text(review.id, special), 'const value = 2;\n');
+    assert.equal(await repo.text(base.id, special), 'const value = 1;\n');
+    assert.equal(op(), original);
+    jj('new', 'fixture-base', '-m', 'Other branch');
+    const all = await repo.changes('All');
+    assert.ok(all.some(row => row.title === 'Review'));
+    assert.ok(all.some(row => row.immutable && !row.parents.length));
+    const ancestors = await repo.changes('Ancestors of @ (30)');
+    assert.ok(!ancestors.some(row => row.title === 'Review'));
+    write(special, 'conflicting edit\n');
+    jj('new', '@', review.change, '-m', 'Merge');
+    assert.ok((await repo.changes('All')).some(row => row.current && row.conflict));
+});

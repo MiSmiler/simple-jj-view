@@ -1,3 +1,4 @@
 **/*
 !package.json
 !out/**/*.js
+!resources/jj.svg
