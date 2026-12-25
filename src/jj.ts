@@ -9,6 +9,9 @@ export interface Change {
     parents: string[];
     bookmarks: string[];
     title: string;
+    authorName: string;
+    authorEmail: string;
+    timestamp: string;
     current: boolean;
     immutable: boolean;
     conflict: boolean;
@@ -20,6 +23,14 @@ export interface FileDelta {
     status: 'A' | 'M' | 'D' | 'R' | 'C';
     before: string;
     after: string;
+}
+
+export interface Outgoing {
+    baseId: string;
+    headId: string;
+    baseLabel: string;
+    count: number;
+    files: FileDelta[];
 }
 
 function preset(id: string, detail: string, revset?: string, limit?: number) {
@@ -44,7 +55,10 @@ const changeTemplate = String.raw`"\x1e" ++ json({
     "id" => commit_id, "change" => change_id,
     "parents" => parents.map(|p| p.commit_id()),
     "bookmarks" => bookmarks.map(|b| stringify(b)),
-    "title" => description.first_line(), "current" => current_working_copy,
+    "title" => description.first_line(),
+    "authorName" => author.name(), "authorEmail" => author.email(),
+    "timestamp" => committer.timestamp().local().format("%Y-%m-%d %H:%M:%S"),
+    "current" => current_working_copy,
     "immutable" => immutable, "conflict" => conflict,
     "divergent" => divergent, "empty" => empty
 }) ++ "\n"`;
@@ -52,6 +66,21 @@ const changeTemplate = String.raw`"\x1e" ++ json({
 const fileTemplate = String.raw`self.diff().files().map(|f| json({
     "status" => f.status_char(), "before" => f.source().path(), "after" => f.target().path()
 }) ++ "\n").join("")`;
+
+const diffTemplate = String.raw`json({
+    "status" => status_char, "before" => source.path(), "after" => target.path()
+}) ++ "\n"`;
+
+const remoteHeadTemplate = String.raw`json({
+    "id" => commit_id,
+    "bookmarks" => remote_bookmarks.filter(|b| b.remote() != "git").map(|b| stringify(b))
+}) ++ "\n"`;
+
+const outgoingRevisionTemplate = String.raw`json({
+    "id" => commit_id, "current" => current_working_copy
+}) ++ "\n"`;
+
+const nonGitRemoteBookmarks = 'remote_bookmarks(remote=~exact:"git")';
 
 export function findRoot(folder: string): string | undefined {
     let dir = folder;
@@ -100,6 +129,43 @@ export class Repository {
     async files(id: string): Promise<FileDelta[]> {
         const output = await this.run(['log', '--no-graph', '-r', id, '-T', fileTemplate]);
         return output.split('\n').filter(line => line.trim()).map(line => JSON.parse(line));
+    }
+
+    async outgoing(signal?: AbortSignal): Promise<Outgoing | undefined> {
+        const parseLines = <T>(output: string): T[] =>
+            output.split('\n').filter(line => line.trim()).map(line => JSON.parse(line));
+
+        const candidates = parseLines<{ id: string; bookmarks: string[] }>(await this.run([
+            'log', '--no-graph', '-r', `heads(::@ & ${nonGitRemoteBookmarks})`, '-T', remoteHeadTemplate
+        ], signal));
+
+        let base = candidates.length === 1 ? candidates[0] : undefined;
+        if (candidates.length > 1) {
+            const trunk = parseLines<{ id: string; bookmarks: string[] }>(await this.run([
+                'log', '--no-graph', '-r', `trunk() & ::@ & ${nonGitRemoteBookmarks}`, '-T', remoteHeadTemplate
+            ], signal));
+            if (trunk.length === 1) base = trunk[0];
+        }
+        if (!base) return undefined;
+
+        const revisions = parseLines<{ id: string; current: boolean }>(await this.run([
+            'log', '--no-graph', '-r', `${base.id}..@`, '-T', outgoingRevisionTemplate
+        ], signal));
+        const head = revisions.find(item => item.current);
+        if (!revisions.length || !head) return undefined;
+
+        const files = parseLines<FileDelta>(await this.run([
+            'diff', '--from', base.id, '--to', head.id, '-T', diffTemplate
+        ], signal));
+        if (!files.length) return undefined;
+
+        return {
+            baseId: base.id,
+            headId: head.id,
+            baseLabel: base.bookmarks.join(', ') || base.id.slice(0, 8),
+            count: revisions.length,
+            files
+        };
     }
 
     async text(id: string, file: string): Promise<string> {

@@ -1,7 +1,7 @@
 import * as vscode from 'vscode';
 import { watch } from 'node:fs';
 import * as path from 'node:path';
-import { Change, FileDelta, findRoot, ranges, Repository } from './jj';
+import { Change, FileDelta, findRoot, Outgoing, ranges, Repository } from './jj';
 import { changeInfo, layout } from './graph';
 import { Refresh } from './refresh';
 import { loadIcons } from './icons';
@@ -12,15 +12,19 @@ function documentUri(id: string | undefined, file: string) {
     return vscode.Uri.from({ scheme, path: '/' + file, query: id ?? 'empty' });
 }
 
+async function openRangeDiff(baseId: string | undefined, headId: string | undefined, file: FileDelta, label: string) {
+    const left = documentUri(file.status === 'A' ? undefined : baseId, file.before);
+    const right = documentUri(file.status === 'D' ? undefined : headId, file.after);
+    const title = `${path.posix.basename(file.after)} (${label})`;
+    await vscode.commands.executeCommand('vscode.diff', left, right, title, { preview: true });
+}
+
 async function openDiff(change: Change, file: FileDelta) {
     if (change.parents.length > 1 && file.status !== 'A') {
         void vscode.window.showWarningMessage('Cannot compare against a merged parent tree.');
         return;
     }
-    const left = documentUri(file.status === 'A' ? undefined : change.parents[0], file.before);
-    const right = documentUri(file.status === 'D' ? undefined : change.id, file.after);
-    const title = `${path.posix.basename(file.after)} (${change.change.slice(0, 8)})`;
-    await vscode.commands.executeCommand('vscode.diff', left, right, title, { preview: true });
+    await openRangeDiff(change.parents[0], change.id, file, change.change.slice(0, 8));
 }
 
 class GraphView implements vscode.WebviewViewProvider {
@@ -30,6 +34,7 @@ class GraphView implements vscode.WebviewViewProvider {
     private message = 'Loading changes...';
     private files = new Map<string, Promise<FileDelta[]>>();
     rows: Change[] = [];
+    outgoing?: Outgoing;
 
     constructor(private resources: vscode.Uri, private state: vscode.Memento, private repo?: Repository,
         private showDiff = openDiff) {
@@ -58,7 +63,10 @@ class GraphView implements vscode.WebviewViewProvider {
             const localResourceRoots = icons ? [this.resources, icons.root] : [this.resources];
             web.options = { enableScripts: true, localResourceRoots };
             this.icons = icons?.lookup;
-            void web.postMessage({ type: 'icons' });
+            void web.postMessage({
+                type: 'icons',
+                outgoingFiles: this.outgoing ? this.withIcons(this.outgoing.files) : undefined
+            });
         };
         const configuration = vscode.workspace.onDidChangeConfiguration(event => {
             if (event.affectsConfiguration('workbench.iconTheme')) void updateIcons();
@@ -83,13 +91,56 @@ class GraphView implements vscode.WebviewViewProvider {
             </head><body data-vscode-context='{"preventDefaultContextMenuItems":true}'><main></main><script src="${uri('graph.js')}"></script></body></html>`;
     }
 
-    private publish() {
-        if (!this.view) return;
-        void this.view.webview.postMessage({ type: 'graph', rows: layout(this.rows), message: this.message });
+    private withIcons(files: FileDelta[]) {
+        const lookup = this.icons;
+        if (!lookup) return files;
+        try {
+            return files.map(file => ({ ...file, icon: lookup(file.after) }));
+        } catch (error) {
+            console.warn('Disabling invalid file icon theme:', error);
+            this.icons = undefined;
+            if (this.view) {
+                this.view.webview.options = { enableScripts: true, localResourceRoots: [this.resources] };
+            }
+            return files;
+        }
     }
 
-    async receive(message: { type: string; id: string; index?: number }) {
+    private publish() {
+        if (!this.view) return;
+        const outgoing = this.outgoing ? {
+            ...this.outgoing,
+            files: this.withIcons(this.outgoing.files)
+        } : undefined;
+        void this.view.webview.postMessage({
+            type: 'graph',
+            rows: layout(this.rows),
+            outgoing,
+            message: this.message
+        });
+    }
+
+    async receive(message: { type: string; id?: string; baseId?: string; headId?: string; index?: number }) {
         if (message.type === 'ready') return this.publish();
+        if (message.type === 'outgoingDiff' || message.type === 'outgoingOpenFile') {
+            const outgoing = this.outgoing;
+            if (!outgoing || !this.repo || typeof message.index !== 'number') return;
+            if (outgoing.baseId !== message.baseId || outgoing.headId !== message.headId) return;
+            const file = outgoing.files[message.index];
+            if (!file) return;
+            try {
+                if (message.type === 'outgoingDiff') {
+                    await openRangeDiff(outgoing.baseId, outgoing.headId, file, 'Outgoing');
+                } else if (file.status !== 'D') {
+                    const uri = vscode.Uri.joinPath(vscode.Uri.file(this.repo.root), file.after);
+                    await vscode.commands.executeCommand('vscode.open', uri);
+                }
+            } catch (error) {
+                const action = message.type === 'outgoingDiff' ? 'open diff for' : 'open';
+                void vscode.window.showErrorMessage(`Cannot ${action} ${file.after}: ${error}`);
+            }
+            return;
+        }
         const change = this.rows.find(row => row.id === message.id);
         if (!change || !this.repo || change.empty) return;
         let pending = this.files.get(change.id);
@@ -108,18 +159,7 @@ class GraphView implements vscode.WebviewViewProvider {
         }
         if (this.files.get(change.id) !== pending) return;
         if (message.type === 'files') {
-            const lookup = this.icons;
-            let items = files;
-            try {
-                if (lookup) items = files.map(file => ({ ...file, icon: lookup(file.after) }));
-            } catch (error) {
-                console.warn('Disabling invalid file icon theme:', error);
-                this.icons = undefined;
-                if (this.view) {
-                    this.view.webview.options = { enableScripts: true, localResourceRoots: [this.resources] };
-                }
-            }
-            void this.view?.webview.postMessage({ type: 'files', id: change.id, files: items });
+            void this.view?.webview.postMessage({ type: 'files', id: change.id, files: this.withIcons(files) });
         } else if (typeof message.index === 'number') {
             const file = files[message.index];
             if (!file) return;
@@ -161,13 +201,24 @@ class GraphView implements vscode.WebviewViewProvider {
                 await this.snapshot;
                 if (signal.aborted) return;
             }
-            const rows = this.repo ? await this.repo.changes(this.range, signal) : [];
+            const [rows, outgoing] = this.repo
+                ? await Promise.all([
+                    this.repo.changes(this.range, signal),
+                    this.repo.outgoing ? this.repo.outgoing(signal).catch(error => {
+                        if (signal.aborted) throw error;
+                        console.warn('Unable to compute outgoing changes:', error);
+                        return undefined;
+                    }) : Promise.resolve(undefined)
+                ])
+                : [[], undefined];
             if (signal.aborted) return;
             this.rows = rows;
+            this.outgoing = outgoing;
             this.message = this.repo ? 'No changes in this range.' : 'Open a single local jj workspace.';
         } catch (error) {
             if (signal.aborted) return;
             this.rows = [];
+            this.outgoing = undefined;
             this.message = String(error);
         }
         const ids = new Set(this.rows.map(row => row.id));
@@ -244,12 +295,14 @@ export async function activate(context: vscode.ExtensionContext) {
         context.subscriptions.push(files, files.onDidCreate(changed), files.onDidChange(changed), files.onDidDelete(changed));
         graph.workingCopyChanged();
 
+        let watcherFailed = false;
+        graph.refresh.setFocused(vscode.window.state.focused);
+        context.subscriptions.push(vscode.window.onDidChangeWindowState(state => {
+            if (state.focused && watcherFailed) graph.refresh.invalidate();
+            void graph.refresh.setFocused(state.focused);
+        }));
+
         const schedule = () => graph.refresh.invalidate();
-        const fallback = () => {
-            context.subscriptions.push(vscode.window.onDidChangeWindowState(state => {
-                if (state.focused) schedule();
-            }));
-        };
         try {
             const watcher = watch(path.join(repo.root, '.jj', 'repo', 'op_heads', 'heads'), schedule);
             let closed = false;
@@ -261,11 +314,11 @@ export async function activate(context: vscode.ExtensionContext) {
             watcher.on('error', () => {
                 if (closed) return;
                 close();
-                fallback();
+                watcherFailed = true;
             });
             context.subscriptions.push(new vscode.Disposable(close));
         } catch {
-            fallback();
+            watcherFailed = true;
         }
     }
     await graph.syncRangeLabel();

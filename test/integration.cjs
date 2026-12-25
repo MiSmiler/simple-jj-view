@@ -178,5 +178,48 @@ exports.run = async () => {
     await run('simple-jj-view.changes.focus');
     await until(() => current().id !== deleted, 'Creation not snapshotted on return');
     console.log('PASS: manual snapshot, automatic edit and deletion, deferred hidden creation');
+
+    tree.refresh.setFocused(false);
+    execFileSync('jj', ['new', '-m', 'Unfocused change'], { cwd, stdio: 'pipe' });
+    await until(() => tree.refresh.dirty, 'Unfocused change not detected');
+    await delay(500);
+    assert.notEqual(tree.rows[0]?.title, 'Unfocused change');
+    tree.refresh.setFocused(true);
+    await until(() => tree.rows[0]?.title === 'Unfocused change', 'Graph did not catch up on focus');
+    console.log('PASS: unfocused change deferred until window focus');
+
+    const bare = require('node:path').join(require('node:path').dirname(cwd), 'remote.git');
+    execFileSync('git', ['init', '--bare', bare], { stdio: 'pipe' });
+    execFileSync('jj', ['git', 'remote', 'add', 'origin', bare], { cwd, stdio: 'pipe' });
+    execFileSync('jj', ['git', 'push', '--bookmark', 'fixture-base'], { cwd, stdio: 'pipe' });
+    await until(() => tree.outgoing, 'Outgoing changes not computed');
+    assert.equal(tree.outgoing.baseLabel, 'fixture-base@origin');
+    const modIndex = tree.outgoing.files.findIndex(file => file.status === 'M');
+    assert.ok(modIndex >= 0, 'Missing modified file in outgoing changes');
+    await tree.receive({
+        type: 'outgoingDiff',
+        baseId: tree.outgoing.baseId,
+        headId: tree.outgoing.headId,
+        index: modIndex
+    });
+    const modFile = tree.outgoing.files[modIndex];
+    await until(() => {
+        const tab = vscode.window.tabGroups.activeTabGroup.activeTab?.input;
+        return tab instanceof vscode.TabInputTextDiff && tab.modified.path === '/' + modFile.after
+            && tab.original.query === tree.outgoing.baseId && tab.modified.query === tree.outgoing.headId;
+    }, 'Missing outgoing diff tab');
+    await tree.receive({
+        type: 'outgoingOpenFile',
+        baseId: tree.outgoing.baseId,
+        headId: tree.outgoing.headId,
+        index: modIndex
+    });
+    const modUri = vscode.Uri.joinPath(vscode.workspace.workspaceFolders[0].uri, modFile.after);
+    await until(() => {
+        const tab = vscode.window.tabGroups.activeTabGroup.activeTab?.input;
+        return tab instanceof vscode.TabInputText && tab.uri.toString() === modUri.toString();
+    }, 'Missing workspace editor for outgoing file');
+    console.log('PASS: outgoing changes diff and openFile');
+
     await checkFailures(tree.constructor, review);
 };

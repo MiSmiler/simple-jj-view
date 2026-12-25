@@ -1,13 +1,26 @@
 import type { Change } from './jj';
 
+function formatAuthor(row: Change): string {
+    const name = row.authorName?.trim() || '';
+    const email = row.authorEmail?.trim() || '';
+    if (name && email) return `${name} <${email}>`;
+    return name || email;
+}
+
 export function changeInfo(row: Change): string {
-    const title = row.parents.length ? row.title || '(no description set)' : 'root()';
-    const flags = [row.current && '@', row.empty && row.parents.length && '(empty)', row.conflict && '(conflict)'];
+    const isRoot = !row.parents.length;
+    const title = isRoot ? 'root()' : row.title || '(no description set)';
+    const flags = [row.current && '@', row.empty && !isRoot && '(empty)', row.conflict && '(conflict)'];
+    const author = isRoot ? '' : formatAuthor(row);
+    const status = row.conflict ? 'Conflict' : row.immutable ? 'Immutable' : 'Mutable';
     return [
         [...flags, title].filter(Boolean).join(' '),
+        ...(author ? [`Author: ${author}`] : []),
+        ...(!isRoot && row.timestamp ? [`Date: ${row.timestamp}`] : []),
+        ...(row.bookmarks?.length ? [`Bookmarks: ${row.bookmarks.join(', ')}`] : []),
         `Change ID: ${row.change}`,
         `Commit ID: ${row.id}`,
-        ...(row.bookmarks.length ? [`Bookmarks: ${row.bookmarks.join(', ')}`] : [])
+        `Status: ${status}`
     ].join('\n');
 }
 
@@ -47,6 +60,6 @@ export function layout(rows: Change[]) {
         }
         const width = Math.max(lanes.length, column + 1, next.length);
         lanes = next;
-        return { ...row, column, color, width, top, bottom };
+        return { ...row, tooltip: changeInfo(row), column, color, width, top, bottom };
     });
 }

@@ -22,6 +22,20 @@ span { overflow: hidden; text-overflow: ellipsis; }
     background: color-mix(in srgb, currentColor 16%, transparent);
 }
 .short:has(+ .bookmark) { margin-right: 6px; }
+.outgoing-section {
+    padding-bottom: 4px; margin-bottom: 4px;
+    border-bottom: 1px solid var(--vscode-sideBarSectionHeader-border, var(--vscode-panel-border, transparent));
+}
+.outgoing .subject { font-weight: 600; }
+.outgoing .chevron { margin: 0 2px 0 1px; transition: transform .1s ease; }
+.outgoing.expanded .chevron { transform: rotate(90deg); }
+.badge {
+    margin-left: auto; flex: none; min-width: 18px; padding: 0 5px;
+    border-radius: 9px; font-size: .85em; line-height: 16px; text-align: center;
+    background: var(--vscode-badge-background); color: var(--vscode-badge-foreground);
+}
+.short:has(+ .badge) { margin-right: 6px; }
+.outgoing-file { padding-left: 14px; }
 .file-icon {
     width: 16px; height: 16px; flex: none; margin-left: 9px;
     display: grid; place-content: center; overflow: visible; object-fit: contain; line-height: 16px;

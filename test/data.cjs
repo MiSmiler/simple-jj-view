@@ -1,5 +1,7 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
+const { execFileSync } = require('node:child_process');
+const fs = require('node:fs');
 const path = require('node:path');
 const { Repository, findRoot, ranges } = require('../out/jj');
 const { fixture, special } = require('./fixture.cjs');
@@ -30,6 +32,30 @@ test('refresh coalesces hidden changes and cancels superseded requests', t => {
     t.mock.timers.tick(1000);
     assert.equal(signals.length, 3);
     assert.ok(signals[2].aborted);
+});
+
+test('refresh requires both window focus and view visibility', t => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const signals = [];
+    const refresh = new Refresh(async signal => signals.push(signal));
+    refresh.setFocused(false);
+    refresh.setVisible(true);
+    refresh.invalidate();
+    t.mock.timers.tick(1000);
+    assert.equal(signals.length, 0);
+    refresh.setFocused(true);
+    assert.equal(signals.length, 1);
+    refresh.setFocused(false);
+    refresh.invalidate();
+    t.mock.timers.tick(1000);
+    assert.equal(signals.length, 1);
+    refresh.setVisible(false);
+    refresh.setFocused(true);
+    t.mock.timers.tick(1000);
+    assert.equal(signals.length, 1);
+    refresh.setVisible(true);
+    assert.equal(signals.length, 2);
+    refresh.dispose();
 });
 
 test('separate heads, merge lanes and convergence at the shared ancestor', () => {
@@ -84,8 +110,22 @@ test('real revisions, exact paths and read-only snapshots', async t => {
     assert.equal(review.title, 'Review');
     assert.deepEqual(review.parents, [base.id]);
     assert.ok(base.bookmarks.includes('fixture-base'));
-    assert.equal(changeInfo(base), `Base\nChange ID: ${base.change}\nCommit ID: ${base.id}\nBookmarks: fixture-base`);
+    assert.ok(base.authorName.length > 0);
+    assert.ok(base.authorEmail.length > 0);
+    assert.match(base.timestamp, /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/);
+    const expectedBaseInfo = [
+        'Base',
+        `Author: ${base.authorName} <${base.authorEmail}>`,
+        `Date: ${base.timestamp}`,
+        `Bookmarks: ${base.bookmarks.join(', ')}`,
+        `Change ID: ${base.change}`,
+        `Commit ID: ${base.id}`,
+        'Status: Mutable'
+    ].join('\n');
+    assert.equal(changeInfo(base), expectedBaseInfo);
+    assert.equal(layout([review, base])[1].tooltip, expectedBaseInfo);
     assert.match(changeInfo({ ...review, empty: true, title: '' }), /^@ \(empty\) \(no description set\)\n/);
+    assert.equal(await repo.outgoing(), undefined);
     const files = await repo.files(review.id);
     assert.deepEqual(files.map(f => f.status).sort(), ['A', 'D', 'M', 'R']);
     assert.deepEqual(files.find(f => f.status === 'R'), { status: 'R', before: 'old.txt', after: 'new.txt' });
@@ -108,10 +148,48 @@ test('real revisions, exact paths and read-only snapshots', async t => {
     assert.ok(focused[1].immutable);
     const all = await repo.changes(everything);
     assert.ok(all.some(row => row.title === 'Review'));
-    assert.ok(all.some(row => row.immutable && !row.parents.length));
+    const rootChange = all.find(row => row.immutable && !row.parents.length);
+    assert.ok(rootChange);
+    assert.ok(!changeInfo(rootChange).includes('Author:'));
+    assert.ok(!changeInfo(rootChange).includes('Date:'));
     const ancestors = await repo.changes(recent);
     assert.ok(!ancestors.some(row => row.title === 'Review'));
     write(special, 'conflicting edit\n');
     jj('new', '@', review.change, '-m', 'Merge');
     assert.ok((await repo.changes(everything)).some(row => row.current && row.conflict));
+});
+
+test('outgoing changes summarize unpushed work relative to remote bookmark', async t => {
+    const { root, temp, jj, write, cleanup } = fixture();
+    t.after(cleanup);
+    const repo = new Repository(root);
+    assert.equal(await repo.outgoing(), undefined);
+
+    const bare = path.join(temp, 'remote.git');
+    execFileSync('git', ['init', '--bare', bare], { stdio: 'pipe' });
+    jj('git', 'remote', 'add', 'origin', bare);
+    jj('git', 'push', '--bookmark', 'fixture-base');
+
+    const first = await repo.outgoing();
+    assert.ok(first);
+    assert.equal(first.baseLabel, 'fixture-base@origin');
+    assert.equal(first.count, 1);
+    assert.deepEqual(first.files.map(file => file.status).sort(), ['A', 'D', 'M', 'R']);
+
+    jj('new', '-m', 'Second unpushed');
+    write('added.txt', 'updated\n');
+    jj('status');
+    const second = await repo.outgoing();
+    assert.ok(second);
+    assert.equal(second.count, 2);
+    assert.equal(await repo.text(second.headId, 'added.txt'), 'updated\n');
+
+    jj('new', 'fixture-base', '-m', 'Clean on remote');
+    assert.equal(await repo.outgoing(), undefined);
+
+    write('temp.txt', 'transient\n');
+    jj('new', '-m', 'Revert transient');
+    fs.unlinkSync(path.join(root, 'temp.txt'));
+    jj('status');
+    assert.equal(await repo.outgoing(), undefined);
 });

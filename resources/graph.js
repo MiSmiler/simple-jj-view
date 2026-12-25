@@ -1,10 +1,11 @@
 'use strict';
 const vscode = acquireVsCodeApi();
 const main = document.querySelector('main');
-const state = vscode.getState() || { expanded: [], selected: '' };
+const state = vscode.getState() || { expanded: [], selected: '', outgoingExpanded: false };
 const expanded = new Set(state.expanded);
 const groups = new Map();
 const cache = new Map();
+let outgoingSection = null;
 const x = column => 9 + 13 * column;
 const lane = color => `lane${color % 6}`;
 
@@ -83,6 +84,42 @@ function appendIcon(item, icon) {
     }
 }
 
+function renderFileEntries(container, files, keyPrefix, options) {
+    files.forEach((file, index) => {
+        const item = element('button', 'row file');
+        const split = file.after.lastIndexOf('/');
+        const name = file.after.slice(split + 1);
+        const directory = split < 0 ? '' : file.after.slice(0, split);
+        const renamed = file.before !== file.after;
+        const fileKey = `${keyPrefix}:${file.after}`;
+        if (state.selected === fileKey) item.classList.add('selected');
+        item.title = renamed ? `${file.before} → ${file.after}` : file.after;
+        if (options.row) draw(item, options.row, true);
+        else item.classList.add('outgoing-file');
+        appendIcon(item, file.icon);
+        item.append(element('span', 'filename', name),
+            element('span', 'muted directory', renamed ? `← ${file.before}` : directory),
+            element('b', `status ${file.status}`, file.status));
+        item.onclick = () => {
+            select(item, fileKey);
+            options.onDiff(index);
+        };
+        const entry = element('div', 'file-entry');
+        entry.append(item);
+        if (file.status !== 'D') {
+            const openFile = element('button', 'open-file');
+            openFile.title = 'Open File';
+            openFile.setAttribute('aria-label', `Open File: ${file.after}`);
+            openFile.onclick = () => {
+                select(item, fileKey);
+                options.onOpenFile(index);
+            };
+            entry.append(openFile);
+        }
+        container.append(entry);
+    });
+}
+
 function showFiles(group) {
     const { row, container, button, key } = group;
     const open = expanded.has(key) && !row.empty;
@@ -98,38 +135,56 @@ function showFiles(group) {
         vscode.postMessage({ type: 'files', id: row.id });
         return;
     }
-    files.forEach((file, index) => {
-        const item = element('button', 'row file');
-        const split = file.after.lastIndexOf('/');
-        const name = file.after.slice(split + 1);
-        const directory = split < 0 ? '' : file.after.slice(0, split);
-        const renamed = file.before !== file.after;
-        const fileKey = `${key}:${file.after}`;
-        if (state.selected === fileKey) item.classList.add('selected');
-        item.title = renamed ? `${file.before} → ${file.after}` : file.after;
-        draw(item, row, true);
-        appendIcon(item, file.icon);
-        item.append(element('span', 'filename', name),
-            element('span', 'muted directory', renamed ? `← ${file.before}` : directory),
-            element('b', `status ${file.status}`, file.status));
-        item.onclick = () => {
-            select(item, fileKey);
-            vscode.postMessage({ type: 'diff', id: row.id, index });
-        };
-        const entry = element('div', 'file-entry');
-        entry.append(item);
-        if (file.status !== 'D') {
-            const openFile = element('button', 'open-file');
-            openFile.title = 'Open File';
-            openFile.setAttribute('aria-label', `Open File: ${file.after}`);
-            openFile.onclick = () => {
-                select(item, fileKey);
-                vscode.postMessage({ type: 'openFile', id: row.id, index });
-            };
-            entry.append(openFile);
-        }
-        container.append(entry);
+    renderFileEntries(container, files, key, {
+        row,
+        onDiff: index => vscode.postMessage({ type: 'diff', id: row.id, index }),
+        onOpenFile: index => vscode.postMessage({ type: 'openFile', id: row.id, index })
     });
+}
+
+function showOutgoingFiles() {
+    if (!outgoingSection) return;
+    const { outgoing, button, container } = outgoingSection;
+    const open = Boolean(state.outgoingExpanded);
+    button.setAttribute('aria-expanded', String(open));
+    button.classList.toggle('expanded', open);
+    container.replaceChildren();
+    if (!open) return;
+    renderFileEntries(container, outgoing.files, 'outgoing', {
+        onDiff: index => vscode.postMessage({
+            type: 'outgoingDiff', baseId: outgoing.baseId, headId: outgoing.headId, index
+        }),
+        onOpenFile: index => vscode.postMessage({
+            type: 'outgoingOpenFile', baseId: outgoing.baseId, headId: outgoing.headId, index
+        })
+    });
+}
+
+function renderOutgoing(outgoing) {
+    const section = element('section', 'outgoing-section');
+    const button = element('button', 'row outgoing');
+    const key = 'outgoing';
+    if (state.selected === key) button.classList.add('selected');
+    const changesText = `${outgoing.count} ${outgoing.count === 1 ? 'change' : 'changes'}`;
+    const filesText = `${outgoing.files.length} ${outgoing.files.length === 1 ? 'file' : 'files'}`;
+    button.title = `Outgoing Changes (${outgoing.baseLabel}..@)\n${changesText}, ${filesText}`;
+    const chevron = svg(button, 'svg', { width: 16, height: 16, viewBox: '0 0 16 16', class: 'chevron', 'aria-hidden': true });
+    svg(chevron, 'path', { d: 'M6 4L10 8L6 12' });
+    button.append(
+        element('span', 'subject', 'Outgoing Changes'),
+        element('span', 'muted short', outgoing.baseLabel),
+        element('span', 'badge', String(outgoing.files.length))
+    );
+    const container = element('div', 'files');
+    outgoingSection = { outgoing, button, container };
+    button.onclick = () => {
+        state.outgoingExpanded = !state.outgoingExpanded;
+        select(button, key);
+        showOutgoingFiles();
+    };
+    section.append(button, container);
+    main.append(section);
+    showOutgoingFiles();
 }
 
 function render(row) {
@@ -138,8 +193,7 @@ function render(row) {
     button.dataset.vscodeContext = JSON.stringify({ webviewSection: 'change', commitId: row.id });
     const description = row.title || '(no description set)';
     const title = !row.parents.length ? 'root()' : row.empty ? `(empty) ${description}` : description;
-    button.title = [title, ...row.bookmarks, `Change: ${row.change}`, `Commit: ${row.id}`,
-        row.conflict ? 'Conflict' : row.immutable ? 'Immutable' : 'Mutable'].join('\n');
+    button.title = row.tooltip;
     if (state.selected === key) button.classList.add('selected');
     if (row.current) button.classList.add('current');
     draw(button, row);
@@ -166,10 +220,16 @@ window.addEventListener('message', ({ data }) => {
     if (data.type === 'icons') {
         cache.clear();
         for (const group of groups.values()) showFiles(group);
+        if (outgoingSection && data.outgoingFiles) {
+            outgoingSection.outgoing = { ...outgoingSection.outgoing, files: data.outgoingFiles };
+            showOutgoingFiles();
+        }
     } else if (data.type === 'graph') {
         const scroll = window.scrollY;
         groups.clear();
+        outgoingSection = null;
         main.replaceChildren();
+        if (data.outgoing) renderOutgoing(data.outgoing);
         if (!data.rows.length) main.append(element('div', 'notice', data.message));
         if (!state.initialized && data.rows.length) {
             const current = data.rows.find(row => row.current);
