@@ -4,6 +4,7 @@
   "description": "A read-only Jujutsu change viewer for VS Code.",
   "publisher": "mismiler",
   "version": "0.4.0",
+  "repository": "https://github.com/MiSmiler/simple-jj-view",
   "capabilities": {
     "untrustedWorkspaces": {
       "supported": false
